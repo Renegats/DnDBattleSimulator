@@ -41,6 +41,45 @@ def _initiative_bonus(enemy) -> int:
         return 0
 
 
+def initiative_is_locked(enemy) -> bool:
+    """Ручное значение, которое переброс не затирает, пока его не сбросят."""
+    if not getattr(enemy, 'initiative_locked', False):
+        return False
+    return getattr(enemy, 'initiative_score', None) is not None
+
+
+def roll_initiative_value(enemy, rng):
+    """d20 + Ловкость + бонус. Пишет итог на существо и снимает фиксацию."""
+    natural = int(rng.randint(1, 20))
+    modifier = dex_modifier(enemy) + _initiative_bonus(enemy)
+    total = natural + modifier
+    tie = int(rng.randint(1, 20))
+    enemy.initiative_score = int(total)
+    enemy.initiative_natural = natural
+    enemy.initiative_tie = tie
+    enemy.initiative_locked = False
+    return total, natural, modifier, tie
+
+
+def reroll_initiative(enemies, rng=None):
+    """Перебрасывает незафиксированных живых. Зафиксированные не трогает.
+
+    rng, если передан, бросает за всех; иначе — rng существа.
+    Возвращает (переброшенные, оставленные с фиксацией).
+    """
+    rolled, kept = [], []
+    for enemy in enemies:
+        if not getattr(enemy, 'alive', False):
+            continue
+        if initiative_is_locked(enemy):
+            kept.append(enemy)
+            continue
+        source = rng if rng is not None else (getattr(enemy, '_rng', None) or random)
+        roll_initiative_value(enemy, source)
+        rolled.append(enemy)
+    return rolled, kept
+
+
 def dex_score(enemy) -> int:
     scores = getattr(enemy, 'ability_scores', None) or {}
     raw = scores.get('dex') if isinstance(scores, dict) else None
@@ -56,6 +95,7 @@ def living_initiative(sides, rng=None):
     """Живые существа по убыванию инициативы.
 
     Бросок: d20 + мод Ловкости + дополнительный бонус (по умолчанию 0).
+    Зафиксированное ручное значение не бросается заново и не тратит rng.
     Ничья: большее значение Ловкости, затем
     повторный d20. rng, если передан, бросает за всех; иначе — rng существа
     (внедряемый _rng, иначе модульный random).
@@ -65,13 +105,17 @@ def living_initiative(sides, rng=None):
         for enemy in side:
             if not getattr(enemy, 'alive', False):
                 continue
-            source = rng
-            if source is None:
-                source = getattr(enemy, '_rng', None) or random
-            natural = source.randint(1, 20)
-            modifier = dex_modifier(enemy) + _initiative_bonus(enemy)
-            total = natural + modifier
-            tie = source.randint(1, 20)
+            if initiative_is_locked(enemy):
+                total = int(enemy.initiative_score)
+                modifier = dex_modifier(enemy) + _initiative_bonus(enemy)
+                natural = getattr(enemy, 'initiative_natural', None)
+                natural = 0 if natural is None else int(natural)
+                tie = int(getattr(enemy, 'initiative_tie', 0) or 0)
+            else:
+                source = rng
+                if source is None:
+                    source = getattr(enemy, '_rng', None) or random
+                total, natural, modifier, tie = roll_initiative_value(enemy, source)
             rows.append(InitiativeEntry(
                 total, dex_score(enemy), tie, side_idx, enemy, natural, modifier))
     rows.sort(key=lambda row: (row[0], row[1], row[2]), reverse=True)

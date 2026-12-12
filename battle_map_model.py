@@ -78,10 +78,10 @@ class BattleMap:
         return (0 <= hx and 0 <= hy
                 and hx + n <= self.width * 2 and hy + n <= self.height * 2)
 
-    def _area_free(self, hx, hy, n, ignore_id=None):
+    def _area_free(self, hx, hy, n, ignore_id=None, ignore_walls=False):
         if not self._fits(hx, hy, n):
             return False
-        if self._terrain_blocks(hx, hy, n):
+        if not ignore_walls and self._terrain_blocks(hx, hy, n):
             return False
         for yy in range(hy, hy + n):
             for xx in range(hx, hx + n):
@@ -111,15 +111,19 @@ class BattleMap:
         return self._distance_from_gap(gap_h) <= float(reach_ft) + 1e-9
 
     # ---------- занятость ----------
-    def cell_free(self, x, y, ignore_id=None, cells=None, enemy=None):
-        """Свободно ли место под пятно. enemy задаёт габариты, cells — явно."""
+    def cell_free(self, x, y, ignore_id=None, cells=None, enemy=None, ignore_walls=False):
+        """Свободно ли место под пятно. enemy задаёт габариты, cells — явно.
+
+        ignore_walls=True разрешает встать на стену. Чужие живые по-прежнему занимают клетку.
+        """
         if enemy is not None:
             n = self.span_of(enemy)
         elif cells is not None:
             n = max(1, int(round(cells * 2)))
         else:
             n = 2
-        return self._area_free(int(round(x * 2)), int(round(y * 2)), n, ignore_id)
+        return self._area_free(int(round(x * 2)), int(round(y * 2)), n, ignore_id,
+                               ignore_walls=ignore_walls)
 
     def _drop_sight_cache(self):
         """Позиции или рельеф изменились — старые линии обзора больше не годны."""
@@ -795,12 +799,14 @@ class BattleMap:
                 spent = step * 2.5
             enemy.moved_ft = min(max_ft, getattr(enemy, 'moved_ft', 0) + spent)
 
-    def try_shift_group(self, members, dx, dy):
+    def try_shift_group(self, members, dx, dy, ignore_walls=False, require_path=False):
         """Сдвинуть живые пятна на (dx, dy) клеток, не ломая взаимное расположение.
 
-        Клетка назначения свободна от чужих и от стен. Если хотя бы одному
-        некуда встать, карта остаётся как была. Скорость не списывается:
-        это перестановка мастера, а не шаг в раунде.
+        Клетка назначения свободна от чужих и, если ignore_walls ложь, от стен.
+        require_path не даёт перепрыгнуть стену: у каждого должен быть путь,
+        скорость при этом не проверяется. Если хотя бы одному некуда встать,
+        карта остаётся как была. Скорость не списывается: это перестановка,
+        а не шаг в раунде.
         """
         dx, dy = float(dx), float(dy)
         if abs(dx) < 1e-9 and abs(dy) < 1e-9:
@@ -811,11 +817,24 @@ class BattleMap:
         origins = [(enemy, self.get_pos(enemy)) for enemy in group]
         for enemy, _pos in origins:
             self.unplace(enemy)
+        if require_path and not ignore_walls and self.has_terrain():
+            blocked = False
+            for enemy, pos in origins:
+                self.place(enemy, pos[0], pos[1])
+                if self.travel_cost(enemy, pos[0] + dx, pos[1] + dy) is None:
+                    blocked = True
+                self.unplace(enemy)
+                if blocked:
+                    break
+            if blocked:
+                for enemy, pos in origins:
+                    self.place(enemy, pos[0], pos[1])
+                return False
         placed = []
         ok = True
         for enemy, pos in origins:
             nx, ny = pos[0] + dx, pos[1] + dy
-            if not self.cell_free(nx, ny, enemy=enemy):
+            if not self.cell_free(nx, ny, enemy=enemy, ignore_walls=ignore_walls):
                 ok = False
                 break
             self.place(enemy, nx, ny)

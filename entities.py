@@ -1,6 +1,16 @@
 import random
 from typing import List, Tuple
 
+
+def _optional_int(value):
+    """Число или None. 0 — допустимое значение, пустое поле им не становится."""
+    if value is None or value == '':
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
 from observer import Subject
 from battle_strategies import BattleStrategy, RandomStrategy
 
@@ -157,6 +167,11 @@ class Enemy(Subject):
         self.lair_index = 0
         self.lair_warned = False
         self.initiative_bonus = 0
+        self.initiative_score = None
+        self.initiative_locked = False
+        self.initiative_natural = None
+        self.initiative_tie = 0
+        self.free_move = False
         self._rng = rng if rng is not None else random
 
     def take_damage(self, damage: int):
@@ -278,6 +293,11 @@ class Enemy(Subject):
             'lair_index': int(self.lair_index or 0),
             'lair_warned': bool(self.lair_warned),
             'initiative_bonus': int(getattr(self, 'initiative_bonus', 0) or 0),
+            'initiative_score': _optional_int(getattr(self, 'initiative_score', None)),
+            'initiative_locked': bool(getattr(self, 'initiative_locked', False)),
+            'initiative_natural': _optional_int(getattr(self, 'initiative_natural', None)),
+            'initiative_tie': int(getattr(self, 'initiative_tie', 0) or 0),
+            'free_move': bool(getattr(self, 'free_move', False)),
         }
 
     @classmethod
@@ -325,6 +345,14 @@ class Enemy(Subject):
             enemy.initiative_bonus = int(data.get('initiative_bonus') or 0)
         except (TypeError, ValueError):
             enemy.initiative_bonus = 0
+        enemy.initiative_score = _optional_int(data.get('initiative_score'))
+        enemy.initiative_locked = bool(data.get('initiative_locked') or False)
+        enemy.initiative_natural = _optional_int(data.get('initiative_natural'))
+        try:
+            enemy.initiative_tie = int(data.get('initiative_tie') or 0)
+        except (TypeError, ValueError):
+            enemy.initiative_tie = 0
+        enemy.free_move = bool(data.get('free_move') or False)
 
         strategy_type = data.get('strategy_type', 'RandomStrategy')
         from battle_strategies import (AggressiveStrategy, DefensiveStrategy,
