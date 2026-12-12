@@ -10,7 +10,8 @@ import sys
 from datetime import datetime
 
 from PyQt6.QtCore import QSettings, QSize, Qt, QEventLoop, QTimer
-from PyQt6.QtGui import QAction, QActionGroup, QColor, QKeySequence, QPixmap, QShortcut
+from PyQt6.QtGui import (QAction, QActionGroup, QColor, QIntValidator, QKeySequence,
+                         QPixmap, QShortcut)
 from PyQt6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout,
                              QHBoxLayout, QGridLayout, QLabel, QLineEdit, QSpinBox,
                              QComboBox, QPushButton, QCheckBox,
@@ -123,6 +124,9 @@ class MainWindow(QMainWindow):
         self._sheets = []
         self._terrain_brush = 'wall'
         self._terrain_dirty = False
+        self.free_move_mode = False
+        self.free_walls = False
+        self._init_refreshing = False
         self._esc = QShortcut(QKeySequence(Qt.Key.Key_Escape), self)
         self._esc.setContext(Qt.ShortcutContext.WindowShortcut)
         self._esc.activated.connect(self._on_escape)
@@ -155,9 +159,13 @@ class MainWindow(QMainWindow):
         self._fill_menus()
 
         self.status = self.statusBar()
+        self._free_label = QLabel('')
+        self._free_label.setObjectName('free_move_status')
+        self.status.addPermanentWidget(self._free_label)
         self._sel_label = QLabel('Выделено: 0')
         self._sel_label.setObjectName('selection_count')
         self.status.addPermanentWidget(self._sel_label)
+        self._sync_free_move_status()
         self.status.showMessage(
             'Карта — основная сцена. Правый щелчок по клетке добавляет существо, '
             'по токену — открывает карточку.')
@@ -261,6 +269,10 @@ class MainWindow(QMainWindow):
         self.terrain_btn = self._tool_button(
             'terrain', 'Рельеф — кисть клеток, протяните по карте',
             self._on_terrain_button, 'terrain_button', checkable=True)
+        self.free_btn = self._tool_button(
+            'free',
+            'Свободное перемещение — тащить токены без ограничения скоростью (Ctrl+M)',
+            self._on_free_button, 'free_move_button', checkable=True)
         self.theme_btn = IconButton('moon' if self.theme.current == 'dark' else 'sun',
                                     self.theme.palette(), size=36)
         self.theme_btn.setToolTip('Переключить тему')
@@ -278,6 +290,7 @@ class MainWindow(QMainWindow):
         bar.addWidget(self.btn_redo)
         bar.addSeparator()
         bar.addWidget(self.terrain_btn)
+        bar.addWidget(self.free_btn)
         bar.addWidget(self.settings_btn)
         spacer = QWidget()
         spacer.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Expanding)
@@ -400,6 +413,35 @@ class MainWindow(QMainWindow):
             scope.addAction(action)
             action.triggered.connect(lambda _checked=False, i=index: self._set_manual_scope(i))
         self.act_scope_one.setChecked(True)
+        self.menu_battle.addSeparator()
+        self.act_free_move = QAction('Свободное перемещение', self)
+        self.act_free_move.setObjectName('act_free_move')
+        self.act_free_move.setCheckable(True)
+        self.act_free_move.setShortcut(QKeySequence('Ctrl+M'))
+        self.act_free_move.setShortcutContext(Qt.ShortcutContext.WindowShortcut)
+        self.act_free_move.setToolTip(
+            'Тащить токены на любую свободную клетку. Скорость не тратится.')
+        self.act_free_move.setStatusTip(self.act_free_move.toolTip())
+        self.act_free_move.toggled.connect(self.set_free_move_mode)
+        self.menu_battle.addAction(self.act_free_move)
+        self.addAction(self.act_free_move)
+        self.act_free_walls = QAction('Свободное перемещение сквозь стены', self)
+        self.act_free_walls.setObjectName('act_free_walls')
+        self.act_free_walls.setCheckable(True)
+        self.act_free_walls.setToolTip(
+            'Пока выключено, стена непроходима. Включите, чтобы ставить токен сквозь стены.')
+        self.act_free_walls.setStatusTip(self.act_free_walls.toolTip())
+        self.act_free_walls.toggled.connect(self.set_free_walls)
+        self.menu_battle.addAction(self.act_free_walls)
+        reroll_menu = self.menu_battle.addMenu('Перебросить инициативу')
+        reroll_menu.setObjectName('reroll_initiative_menu')
+        self.act_reroll_all = self._menu_action(
+            reroll_menu, 'Всех', self.reroll_all_initiative, 'act_reroll_all',
+            tip='Новый бросок всем, чьё значение не зафиксировано')
+        self.act_reroll_selected = self._menu_action(
+            reroll_menu, 'Выделенных', self.reroll_selected_initiative,
+            'act_reroll_selected',
+            tip='Новый бросок выделенным, если значение не зафиксировано')
         self.menu_battle.addSeparator()
         self._menu_action(self.menu_battle, 'Расставить случайно', self.place_random)
         self._menu_action(self.menu_battle, 'Расставить строем', self.place_formation)
@@ -1110,11 +1152,19 @@ class MainWindow(QMainWindow):
         lay.addWidget(cap)
         self.initiative_list = QListWidget()
         self.initiative_list.setObjectName('initiative_list')
-        self.initiative_list.setMaximumHeight(168)
+        self.initiative_list.setMaximumHeight(240)
         self.initiative_list.itemDoubleClicked.connect(self._focus_initiative_item)
         self.initiative_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.initiative_list.customContextMenuRequested.connect(self._initiative_menu)
         lay.addWidget(self.initiative_list)
+        reroll_row = QHBoxLayout()
+        reroll_row.setSpacing(6)
+        reroll_row.addWidget(self._outline(
+            'Перебросить всех', self.reroll_all_initiative, 'reroll_initiative'))
+        reroll_row.addWidget(self._outline(
+            'Перебросить выделенных', self.reroll_selected_initiative,
+            'reroll_initiative_selected'))
+        lay.addLayout(reroll_row)
         self.battle_scroll = QScrollArea()
         self.battle_scroll.setWidgetResizable(True)
         self.battle_host = QWidget()
@@ -1374,31 +1424,385 @@ class MainWindow(QMainWindow):
         tail = f', {marks}' if marks else ''
         hidden = getattr(self, 'hide_hp', None) is not None and self.hide_hp.isChecked()
         hp = 'хиты скрыты, ' if hidden else f'HP {enemy.hp}/{enemy.max_hp}, '
+        free = ', свободное перемещение' if getattr(enemy, 'free_move', False) else ''
         return (f'{enemy.name}: {hp}AC {enemy.ac}, клетка {pos}, '
-                f'скорость {speed} фт, остаток {left} фт{tail}')
+                f'скорость {speed} фт, остаток {left} фт{tail}{free}')
+
+    def _initiative_order(self):
+        """Живые с числом — сверху, по убыванию. Без числа — как в списках сторон."""
+        from battle_round import dex_score
+        rows = []
+        for side_index, side in enumerate(self.sides):
+            for index, enemy in enumerate(side):
+                score = getattr(enemy, 'initiative_score', None)
+                missing = score is None
+                total = 0 if missing else int(score)
+                dex = dex_score(enemy)
+                tie = int(getattr(enemy, 'initiative_tie', 0) or 0)
+                alive_rank = 0 if enemy.alive else 1
+                rows.append((
+                    alive_rank, 1 if missing else 0, -total, -dex, -tie,
+                    side_index, index, enemy))
+        rows.sort(key=lambda row: row[:-1])
+        return [row[-1] for row in rows]
 
     def _refresh_initiative(self):
         listing = getattr(self, 'initiative_list', None)
-        if listing is None:
+        if listing is None or self._init_refreshing:
             return
-        listing.clear()
-        event = next((item for item in reversed(self.battle_events)
-                      if getattr(item, 'kind', None) == 'initiative'), None)
-        if event is None or not event.rolls:
-            empty = QListWidgetItem('Порядок хода появится после раунда')
-            empty.setFlags(Qt.ItemFlag.NoItemFlags)
-            listing.addItem(empty)
+        self._init_refreshing = True
+        try:
+            listing.clear()
+            order = self._initiative_order()
+            if not order:
+                empty = QListWidgetItem('Порядок хода появится, когда на карте будут существа')
+                empty.setFlags(Qt.ItemFlag.NoItemFlags)
+                listing.addItem(empty)
+                return
+            palette_name = 'classic'
+            if getattr(self, 'map_view', None) is not None:
+                palette_name = self.map_view.opts.get('sides', 'classic')
+            colors = SIDE_PALETTES.get(palette_name) or SIDE_PALETTES.get('classic', [])
+            for enemy in order:
+                self._add_initiative_row(listing, enemy, colors)
+            self._mark_initiative_selection()
+        finally:
+            self._init_refreshing = False
+
+    def _add_initiative_row(self, listing, enemy, colors):
+        item = QListWidgetItem()
+        item.setData(Qt.ItemDataRole.UserRole, enemy)
+        item.setSizeHint(QSize(0, 32))
+        row = QWidget()
+        row.setObjectName('initiative_row')
+        lay = QHBoxLayout(row)
+        lay.setContentsMargins(4, 1, 4, 1)
+        lay.setSpacing(6)
+        edit = QLineEdit()
+        edit.setObjectName('init_value')
+        edit.setFixedWidth(48)
+        edit.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        score = getattr(enemy, 'initiative_score', None)
+        edit.setText('' if score is None else str(int(score)))
+        edit.setPlaceholderText('—')
+        edit.setValidator(QIntValidator(-99, 99, edit))
+        edit.setToolTip('Инициатива. Правка фиксирует значение: переброс его не затрёт.')
+        lock = QCheckBox()
+        lock.setObjectName('init_lock')
+        lock.setChecked(bool(getattr(enemy, 'initiative_locked', False)) and score is not None)
+        lock.setToolTip('Зафиксировать. Снимите, чтобы следующий переброс заменил значение.')
+        name = QLabel(enemy.name + ('' if enemy.alive else '  ·  мёртв'))
+        name.setObjectName('init_name')
+        side = int(getattr(enemy, 'side', 0) or 0)
+        if colors:
+            name.setStyleSheet(f'color: {colors[side % len(colors)]};')
+        if not enemy.alive:
+            name.setProperty('role', 'muted')
+        lay.addWidget(edit)
+        lay.addWidget(lock)
+        lay.addWidget(name, 1)
+        if getattr(enemy, 'free_move', False):
+            mark = QLabel('↔')
+            mark.setObjectName('init_free')
+            mark.setToolTip('Свободное перемещение для этого существа')
+            lay.addWidget(mark)
+        listing.addItem(item)
+        listing.setItemWidget(item, row)
+        edit.editingFinished.connect(
+            lambda en=enemy, widget=edit: self._commit_init_edit(en, widget))
+        lock.toggled.connect(lambda on, en=enemy: self._toggle_init_lock(en, on))
+        row.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        row.customContextMenuRequested.connect(
+            lambda pos, en=enemy, widget=row: self.open_token_menu(en, widget.mapToGlobal(pos)))
+
+        def _name_double(ev, en=enemy, widget=name):
+            if ev.button() == Qt.MouseButton.LeftButton and self._manual_loop is None:
+                self.on_token(en)
+            QLabel.mouseDoubleClickEvent(widget, ev)
+
+        name.mouseDoubleClickEvent = _name_double
+
+    def _init_targets(self, enemy):
+        """Правка в списке при групповом выделении задаёт значение всем выделенным."""
+        if enemy in self.selection and len(self.selection) > 1:
+            return [item for item in self.selection if self._holds(item)]
+        return [enemy]
+
+    def _commit_init_edit(self, enemy, edit):
+        """Правка поля. Перестройка списка откладывается: виджет ещё шлёт сигнал."""
+        if self._init_refreshing or not self._holds(enemy):
             return
-        colors = SIDE_PALETTES.get('classic', [])
-        for roll in event.rolls:
-            enemy = self._find_enemy(roll.actor_id)
-            item = QListWidgetItem(f'{roll.total:>2}   {roll.name}')
-            item.setData(Qt.ItemDataRole.UserRole, enemy)
-            side = roll.side if roll.side is not None else 0
-            if colors:
-                item.setForeground(QColor(colors[int(side) % len(colors)]))
-            listing.addItem(item)
-        self._mark_initiative_selection()
+        text = edit.text().strip()
+        targets = [item for item in self._init_targets(enemy)]
+        who = enemy
+        QTimer.singleShot(0, lambda: self._apply_init_text(targets, text, who))
+
+    def _apply_init_text(self, targets, text, enemy):
+        if self._init_refreshing:
+            return
+        targets = [item for item in targets if self._holds(item)]
+        if not targets:
+            return
+        if text == '':
+            if all(getattr(item, 'initiative_score', None) is None
+                   and not getattr(item, 'initiative_locked', False) for item in targets):
+                return
+            for item in targets:
+                item.initiative_score = None
+                item.initiative_locked = False
+                item.initiative_natural = None
+                item.initiative_tie = 0
+            self._refresh_initiative()
+            label = (f'сброс инициативы: {enemy.name}' if len(targets) == 1
+                     else f'сброс инициативы группы ({len(targets)})')
+            self._commit(label)
+            self.status.showMessage('Инициатива сброшена. Следующий бросок задаст её заново.')
+            return
+        try:
+            value = int(text)
+        except ValueError:
+            return
+        same = all(getattr(item, 'initiative_score', None) == value
+                   and getattr(item, 'initiative_locked', False) for item in targets)
+        if same:
+            return
+        self.set_manual_initiative(targets, value, locked=True)
+
+    def _toggle_init_lock(self, enemy, on):
+        if self._init_refreshing or not self._holds(enemy):
+            return
+        targets = [item for item in self._init_targets(enemy)]
+        locked = bool(on)
+        QTimer.singleShot(0, lambda: self.set_initiative_lock(targets, locked))
+
+    def set_manual_initiative(self, enemies, value, *, locked=True, label=None):
+        enemies = [enemy for enemy in enemies if self._holds(enemy)]
+        if not enemies:
+            return False
+        value = int(value)
+        for enemy in enemies:
+            enemy.initiative_score = value
+            enemy.initiative_locked = bool(locked)
+            if locked:
+                enemy.initiative_natural = None
+                enemy.initiative_tie = 0
+        self._refresh_initiative()
+        if label is None:
+            label = (f'инициатива: {enemies[0].name}' if len(enemies) == 1
+                     else f'инициатива группы ({len(enemies)})')
+        self._commit(label)
+        if len(enemies) == 1:
+            tail = 'зафиксирована' if locked else 'без фиксации'
+            self.status.showMessage(f'{enemies[0].name}: инициатива {value}, {tail}.')
+        else:
+            self.status.showMessage(
+                f'Инициатива {value} у {len(enemies)}. '
+                + ('Переброс её не затрёт.' if locked else 'Переброс сможет заменить.'))
+        return True
+
+    def set_initiative_lock(self, enemies, locked):
+        enemies = [enemy for enemy in enemies if self._holds(enemy)]
+        if not enemies:
+            return False
+        changed = False
+        skipped = False
+        for enemy in enemies:
+            if locked and getattr(enemy, 'initiative_score', None) is None:
+                skipped = True
+                continue
+            if bool(getattr(enemy, 'initiative_locked', False)) != bool(locked):
+                enemy.initiative_locked = bool(locked)
+                changed = True
+        self._refresh_initiative()
+        if not changed:
+            if skipped:
+                self.status.showMessage('Сначала задайте значение инициативы, потом фиксируйте.')
+            return False
+        label = ('фиксация инициативы' if locked else 'сброс фиксации инициативы')
+        if len(enemies) == 1:
+            label = f'{label}: {enemies[0].name}'
+        else:
+            label = f'{label} ({len(enemies)})'
+        self._commit(label)
+        if locked:
+            self.status.showMessage('Инициатива зафиксирована. Переброс её не затрёт.')
+        else:
+            self.status.showMessage('Фиксация снята. Следующий переброс заменит значение.')
+        return True
+
+    def prompt_initiative(self, enemies):
+        enemies = [enemy for enemy in enemies if enemy is not None and self._holds(enemy)]
+        if not enemies:
+            return
+        current = getattr(enemies[0], 'initiative_score', None)
+        title = 'Инициатива' if len(enemies) == 1 else f'Инициатива — {len(enemies)}'
+        value, ok = QInputDialog.getInt(
+            self, title,
+            'Значение инициативы. Оно фиксируется и не затирается перебросом, '
+            'пока не сбросите фиксацию.',
+            int(current if current is not None else 0), -30, 50)
+        if not ok:
+            return
+        self.set_manual_initiative(enemies, value, locked=True)
+
+    def reroll_all_initiative(self):
+        enemies = [enemy for side in self.sides for enemy in side]
+        self.reroll_initiative(enemies, scope='всех')
+
+    def reroll_selected_initiative(self):
+        enemies = list(self.selection)
+        if not enemies and self.selected is not None:
+            enemies = [self.selected]
+        if not enemies:
+            self.status.showMessage('Никто не выделен — некого перебрасывать.')
+            return
+        self.reroll_initiative(enemies, scope='выделенных')
+
+    def reroll_initiative(self, enemies, scope='всех'):
+        from battle_round import reroll_initiative
+        enemies = [enemy for enemy in enemies if self._holds(enemy)]
+        if not enemies:
+            self.status.showMessage('Некого перебрасывать.')
+            return
+        rolled, kept = reroll_initiative(enemies)
+        self._refresh_initiative()
+        label = 'переброс инициативы' if scope == 'всех' else 'переброс инициативы выделенных'
+        if not self._commit(label) and not rolled:
+            self.status.showMessage(
+                f'Переброс не изменил порядок: зафиксировано {len(kept)}.')
+            return
+        self.status.showMessage(
+            f'Инициатива ({scope}): переброшено {len(rolled)}, зафиксировано {len(kept)}.')
+
+    def _on_free_button(self, checked):
+        self.set_free_move_mode(bool(checked))
+
+    def set_free_move_mode(self, on):
+        on = bool(on)
+        self.free_move_mode = on
+        for widget in (getattr(self, 'free_btn', None), getattr(self, 'act_free_move', None)):
+            if widget is None:
+                continue
+            widget.blockSignals(True)
+            widget.setChecked(on)
+            widget.blockSignals(False)
+        self._sync_free_move_status()
+        if getattr(self, 'status', None) is None:
+            return
+        if on:
+            walls = (' Стены можно пересекать.' if self.free_walls
+                     else ' Стены непроходимы.')
+            self.status.showMessage(
+                'Свободное перемещение: тащите токены на свободную клетку, '
+                'скорость не тратится.' + walls)
+        else:
+            self.status.showMessage(
+                'Свободное перемещение выключено. Существа с личной отметкой '
+                'по-прежнему ходят без ограничения скоростью.')
+
+    def set_free_walls(self, on):
+        on = bool(on)
+        self.free_walls = on
+        action = getattr(self, 'act_free_walls', None)
+        if action is not None and action.isChecked() != on:
+            action.blockSignals(True)
+            action.setChecked(on)
+            action.blockSignals(False)
+        self._sync_free_move_status()
+        if getattr(self, 'status', None) is None:
+            return
+        if on:
+            self.status.showMessage('Свободное перемещение может проходить сквозь стены.')
+        else:
+            self.status.showMessage('Стены снова непроходимы для свободного перемещения.')
+
+    def _sync_free_move_status(self):
+        label = getattr(self, '_free_label', None)
+        if label is None:
+            return
+        if self.free_move_mode:
+            text = 'Свободное перемещение'
+            if self.free_walls:
+                text += ' · сквозь стены'
+            label.setText(text)
+            label.setStyleSheet('color: #e6b422; font-weight: 600; padding: 0 8px;')
+        else:
+            label.setText('')
+            label.setStyleSheet('')
+
+    def set_creature_free_move(self, enemies, on):
+        enemies = [enemy for enemy in enemies if self._holds(enemy)]
+        if not enemies:
+            return False
+        changed = False
+        for enemy in enemies:
+            if bool(getattr(enemy, 'free_move', False)) != bool(on):
+                enemy.free_move = bool(on)
+                changed = True
+        if not changed:
+            return False
+        if self.battle_map is not None and getattr(self, 'map_view', None) is not None:
+            self.map_view.rebuild(self.battle_map, self.sides, self.selected, self.selection)
+        self._refresh_initiative()
+        if self.selected is not None and getattr(self, 'map_info', None) is not None:
+            self.map_info.setText(self._token_line(self.selected))
+        if len(enemies) == 1:
+            label = f'свободное перемещение: {enemies[0].name}'
+        else:
+            label = f'свободное перемещение группы ({len(enemies)})'
+        self._commit(label)
+        if on:
+            self.status.showMessage(
+                'Существо ходит без ограничения скоростью, даже когда режим выключен.'
+                if len(enemies) == 1 else
+                f'Свободное перемещение включено у {len(enemies)}.')
+        else:
+            self.status.showMessage('Личное свободное перемещение выключено.')
+        return True
+
+    def _ignores_speed(self, enemy):
+        return bool(self.free_move_mode or getattr(enemy, 'free_move', False))
+
+    def _free_destination_ok(self, enemy, x, y):
+        """Клетка свободна. Без «сквозь стены» нужен путь, который стены не пересекает."""
+        battle_map = self.battle_map
+        if battle_map is None:
+            return False
+        ignore_walls = bool(self.free_walls)
+        if not battle_map.cell_free(x, y, ignore_id=id(enemy), enemy=enemy,
+                                    ignore_walls=ignore_walls):
+            return False
+        if ignore_walls or not battle_map.has_terrain():
+            return True
+        return battle_map.travel_cost(enemy, x, y) is not None
+
+    def _place_freely(self, enemy, x, y):
+        previous = self.battle_map.get_pos(enemy)
+        if previous is None:
+            return False
+        if not self._free_destination_ok(enemy, x, y):
+            if (not self.free_walls and self.battle_map.has_terrain()
+                    and self.battle_map.cell_free(
+                        x, y, ignore_id=id(enemy), enemy=enemy, ignore_walls=True)):
+                self.status.showMessage(
+                    'Туда не пройти: стена. «Бой → Свободное перемещение сквозь стены» '
+                    'разрешает её пересечь.')
+            else:
+                self.status.showMessage('Клетка занята или за границей карты.')
+            return False
+        moved = getattr(enemy, 'moved_ft', 0)
+        self.battle_map.place(enemy, x, y)
+        enemy.moved_ft = moved
+        placed = self.battle_map.get_pos(enemy)
+        if previous == placed:
+            self.on_token(enemy)
+            return False
+        self.selected = enemy
+        self.map_view.rebuild(self.battle_map, self.sides, enemy, self.selection)
+        self.on_token(enemy)
+        self._commit(f'свободное перемещение {enemy.name}')
+        self.status.showMessage(f'{enemy.name} перемещён свободно, скорость не потрачена.')
+        return True
 
     def _focus_initiative_item(self, item):
         enemy = item.data(Qt.ItemDataRole.UserRole)
@@ -1461,6 +1865,25 @@ class MainWindow(QMainWindow):
         sides.addAction('Новая сторона…', lambda who=enemy: self.change_enemy_side(who, -1))
         move = menu.addAction('Переместить', lambda: self.begin_relocate(enemy))
         move.setObjectName('token_move')
+        free = menu.addAction('Свободное перемещение для этого существа')
+        free.setObjectName('token_free_move')
+        free.setCheckable(True)
+        free.setChecked(bool(getattr(enemy, 'free_move', False)))
+        free.triggered.connect(
+            lambda checked=False, who=enemy: self.set_creature_free_move([who], bool(checked)))
+        menu.addSeparator()
+        init_menu = menu.addMenu('Инициатива')
+        init_menu.setObjectName('token_initiative')
+        init_menu.addAction('Задать…', lambda: self.prompt_initiative([enemy]))
+        lock_action = init_menu.addAction('Зафиксировать')
+        lock_action.setObjectName('token_init_lock')
+        lock_action.setCheckable(True)
+        from battle_round import initiative_is_locked
+        lock_action.setChecked(initiative_is_locked(enemy))
+        lock_action.triggered.connect(
+            lambda checked=False, who=enemy: self.set_initiative_lock([who], bool(checked)))
+        init_menu.addAction(
+            'Перебросить', lambda who=enemy: self.reroll_initiative([who], scope='выделенных'))
         menu.addSeparator()
         add = menu.addMenu('Наложить состояние')
         add.setObjectName('token_conditions')
@@ -1510,6 +1933,24 @@ class MainWindow(QMainWindow):
         sides.addAction('Новая сторона…', lambda who=list(enemies): self.change_group_side(who, -1))
         move = menu.addAction('Переместить', lambda: self.begin_relocate_group(enemies))
         move.setObjectName('group_move')
+        free = menu.addAction('Свободное перемещение для этих существ')
+        free.setObjectName('group_free_move')
+        free.setCheckable(True)
+        free.setChecked(bool(enemies) and all(getattr(enemy, 'free_move', False)
+                                               for enemy in enemies))
+        free.triggered.connect(
+            lambda checked=False, who=list(enemies): self.set_creature_free_move(who, bool(checked)))
+        menu.addSeparator()
+        init_menu = menu.addMenu('Инициатива')
+        init_menu.setObjectName('group_initiative')
+        init_menu.addAction(
+            'Задать всем…', lambda who=list(enemies): self.prompt_initiative(who))
+        init_menu.addAction(
+            'Перебросить',
+            lambda who=list(enemies): self.reroll_initiative(who, scope='выделенных'))
+        init_menu.addAction(
+            'Сбросить фиксацию',
+            lambda who=list(enemies): self.set_initiative_lock(who, False))
         menu.addSeparator()
         harm = menu.addAction('Нанести урон…', lambda: self.damage_group(enemies))
         harm.setObjectName('group_damage')
@@ -3100,7 +3541,7 @@ class MainWindow(QMainWindow):
                 f'{name} ({count})',
                 lambda _checked=False, idx=index: self.select_side(idx))
 
-    def shift_group(self, anchor, x, y):
+    def shift_group(self, anchor, x, y, ignore_walls=False, require_path=False):
         """Сдвиг всей группы на вектор от якоря до клетки. Один шаг отмены."""
         if anchor is None or self.battle_map is None or not self._holds(anchor):
             return False
@@ -3115,13 +3556,26 @@ class MainWindow(QMainWindow):
         if abs(dx) < 1e-9 and abs(dy) < 1e-9:
             self.status.showMessage('Группа уже здесь.')
             return False
-        if not self.battle_map.try_shift_group(members, dx, dy):
-            self.status.showMessage(
-                'Группу нельзя поставить: нужна свободная проходимая клетка каждому.')
+        moved = {id(enemy): getattr(enemy, 'moved_ft', 0) for enemy in members}
+        if not self.battle_map.try_shift_group(
+                members, dx, dy, ignore_walls=ignore_walls, require_path=require_path):
+            if require_path and not ignore_walls:
+                self.status.showMessage(
+                    'Группу нельзя провести: стена на пути. '
+                    '«Бой → Свободное перемещение сквозь стены» разрешает её пересечь.')
+            else:
+                self.status.showMessage(
+                    'Группу нельзя поставить: нужна свободная проходимая клетка каждому.')
             self._sync_selection_widgets()
             return False
+        for enemy in members:
+            enemy.moved_ft = moved.get(id(enemy), 0)
         self._sync_selection_widgets()
-        self._commit(f'перемещение группы ({len(members)})')
+        if ignore_walls or require_path:
+            label = f'свободное перемещение группы ({len(members)})'
+        else:
+            label = f'перемещение группы ({len(members)})'
+        self._commit(label)
         self.status.showMessage(f'Группа сдвинута: {len(members)}')
         return True
 
@@ -3338,7 +3792,11 @@ class MainWindow(QMainWindow):
             return
         self._keep_group = None
         if len(self.selection) > 1 and enemy in self.selection:
-            self.shift_group(enemy, x, y)
+            free = self.free_move_mode
+            self.shift_group(
+                enemy, x, y,
+                ignore_walls=bool(free and self.free_walls),
+                require_path=bool(free and not self.free_walls))
             return
         self.set_selection([enemy])
         self.on_cell(x, y)
@@ -3354,6 +3812,9 @@ class MainWindow(QMainWindow):
             return
         pos = self.battle_map.get_pos(self.selected)
         if not pos:
+            return
+        if self._ignores_speed(self.selected):
+            self._place_freely(self.selected, x, y)
             return
         if self.battle_map.has_terrain():
             snapped = self.battle_map.snap_move(self.selected, x, y)

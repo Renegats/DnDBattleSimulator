@@ -89,6 +89,16 @@ def _draw(p, kind, size):
             QPointF(x0 + w, y0 + w * 0.72),
         ]))
         p.drawLine(QPointF(x0, y0 + w), QPointF(x0 + w, y0 + w))
+    elif kind == 'free':
+        pen = p.pen()
+        pen.setStyle(Qt.PenStyle.DashLine)
+        p.setPen(pen)
+        p.drawRoundedRect(QRectF(x0, y0 + w * 0.16, w * 0.58, w * 0.68), 3, 3)
+        pen.setStyle(Qt.PenStyle.SolidLine)
+        p.setPen(pen)
+        p.drawLine(QPointF(x0 + w * 0.42, cy), QPointF(x0 + w, cy))
+        p.drawLine(QPointF(x0 + w * 0.78, cy - w * 0.18), QPointF(x0 + w, cy))
+        p.drawLine(QPointF(x0 + w * 0.78, cy + w * 0.18), QPointF(x0 + w, cy))
     else:
         p.drawEllipse(QPointF(cx, cy), w * 0.2, w * 0.2)
 

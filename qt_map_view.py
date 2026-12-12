@@ -882,6 +882,21 @@ class MapView(QGraphicsView):
                                          QBrush(Qt.BrushStyle.NoBrush))
                     ring.setParentItem(item)
                     ring.setZValue(3)
+                if getattr(en, 'free_move', False):
+                    free_pen = QPen(QColor('#e6b422'), 2.2, Qt.PenStyle.DashLine)
+                    free_pen.setCosmetic(True)
+                    free_ring = sc.addEllipse(
+                        x0 - 7, y0 - 7, box + 14, box + 14, free_pen,
+                        QBrush(Qt.BrushStyle.NoBrush))
+                    free_ring.setParentItem(item)
+                    free_ring.setZValue(3)
+                    mark_font = QFont('Arial', max(7, int(min(13, box * 0.28))),
+                                      QFont.Weight.Bold)
+                    mark = sc.addSimpleText('↔', mark_font)
+                    mark.setParentItem(item)
+                    mark.setBrush(QBrush(QColor('#e6b422')))
+                    mark.setPos(x0 + box - mark.boundingRect().width(), y0 - 2)
+                    mark.setZValue(4)
 
                 if o['labels'] != 'none':
                     txt = (en.name.split('_')[0][:6] if o['labels'] == 'name'
@@ -895,6 +910,10 @@ class MapView(QGraphicsView):
                     if not en.alive:
                         t.setOpacity(max(0.1, o['dead_alpha'] / 100.0))
                 self._paint_condition_badges(item, en, x0, y0, box)
+                if getattr(en, 'free_move', False):
+                    tip = item.toolTip()
+                    extra = 'Свободное перемещение: скорость не тратится.'
+                    item.setToolTip(f'{tip}\n{extra}' if tip else extra)
 
     def refresh_terrain(self):
         """Перерисовать только клетки рельефа, не трогая токены."""

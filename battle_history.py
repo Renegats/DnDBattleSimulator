@@ -198,6 +198,13 @@ def _enemy_sig(enemy, pos):
         _text_bag(enemy.recharge_state), _text_bag(enemy.save_immunities),
         int(enemy.lair_index or 0), bool(enemy.lair_warned),
         int(getattr(enemy, 'initiative_bonus', 0) or 0),
+        (None if getattr(enemy, 'initiative_score', None) is None
+         else int(enemy.initiative_score)),
+        bool(getattr(enemy, 'initiative_locked', False)),
+        (None if getattr(enemy, 'initiative_natural', None) is None
+         else int(enemy.initiative_natural)),
+        int(getattr(enemy, 'initiative_tie', 0) or 0),
+        bool(getattr(enemy, 'free_move', False)),
         id(enemy.legendary_actions), id(enemy.legendary_resistance),
         id(enemy.lair_actions), id(enemy.special_actions),
         id(enemy.bonus_actions), id(enemy.reactions),

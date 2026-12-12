@@ -149,6 +149,29 @@ class CreatureSheet(QDialog):
         vitals.addStretch()
         outer.addLayout(vitals)
 
+        score = getattr(e0, 'initiative_score', None)
+        score_row = QHBoxLayout()
+        score_row.setSpacing(10)
+        self.init_score = _spin(-30, 50, 0 if score is None else int(score), 'sheet_init_score')
+        self.init_score.setToolTip(
+            'Текущая инициатива. Изменение фиксирует значение: '
+            'переброс не затрёт его, пока не сбросите фиксацию.')
+        score_row.addWidget(_stat('Инициатива', self.init_score))
+        self.init_lock = QCheckBox('Зафиксировать')
+        self.init_lock.setObjectName('sheet_init_lock')
+        self.init_lock.setChecked(
+            bool(getattr(e0, 'initiative_locked', False)) and score is not None)
+        self.init_lock.setToolTip(
+            'Ручное значение не затирается перебросом и новым раундом, '
+            'пока галочка стоит.')
+        score_row.addWidget(self.init_lock, 0, Qt.AlignmentFlag.AlignBottom)
+        score_row.addStretch()
+        outer.addLayout(score_row)
+        self._init_score_initial = self.init_score.value()
+        self._init_lock_initial = self.init_lock.isChecked()
+        self._init_score_dirty = False
+        self._init_score_silent = False
+
         self.init_hint = QLabel('')
         self.init_hint.setProperty('role', 'muted')
         self.init_hint.setWordWrap(True)
@@ -225,6 +248,8 @@ class CreatureSheet(QDialog):
         outer.addLayout(row)
 
         self.initiative.valueChanged.connect(lambda _v: self._refresh_init_hint())
+        self.init_score.valueChanged.connect(self._on_init_score)
+        self.init_lock.toggled.connect(lambda _v: self._refresh_init_hint())
         dex = self.chars.entries.get('mod_dex')
         if dex is not None:
             dex.textChanged.connect(lambda _t: self._refresh_init_hint())
@@ -246,6 +271,14 @@ class CreatureSheet(QDialog):
         except (TypeError, ValueError):
             return 0
 
+    def _on_init_score(self, _value):
+        if self._init_score_silent:
+            return
+        self._init_score_dirty = True
+        if not self.init_lock.isChecked():
+            self.init_lock.setChecked(True)
+        self._refresh_init_hint()
+
     def _refresh_init_hint(self):
         dex = self._dex_mod()
         bonus = self.initiative.value()
@@ -253,9 +286,34 @@ class CreatureSheet(QDialog):
         sign = f'+{total}' if total >= 0 else str(total)
         dex_sign = f'+{dex}' if dex >= 0 else str(dex)
         bonus_sign = f'+{bonus}' if bonus >= 0 else str(bonus)
+        if self.init_lock.isChecked():
+            fixed = (f'Сейчас зафиксировано {self.init_score.value()}: '
+                     'переброс не затрёт, пока не снимите «Зафиксировать».')
+        else:
+            fixed = ('Поле «Инициатива» — готовое значение. Правка сама ставит фиксацию. '
+                     'Бонус выше по-прежнему только прибавляется к броску d20 + Ловкость.')
         self.init_hint.setText(
-            f'Инициатива: d20 {sign}  ·  Ловкость {dex_sign}, бонус {bonus_sign}. '
-            'Без бонуса бросок как раньше: только кость и Ловкость.')
+            f'Бросок: d20 {sign}  ·  Ловкость {dex_sign}, бонус {bonus_sign}. {fixed}')
+
+    def _write_initiative(self, enemy):
+        """Бонус к броску пишется всегда. Итог — только если его трогали.
+
+        Незаданная инициатива не превращается в 0 от простого «Применить».
+        """
+        lock_changed = self.init_lock.isChecked() != self._init_lock_initial
+        if not self._init_score_dirty and not lock_changed:
+            return
+        if self.init_lock.isChecked():
+            enemy.initiative_score = self.init_score.value()
+            enemy.initiative_locked = True
+            enemy.initiative_natural = None
+            enemy.initiative_tie = 0
+            return
+        enemy.initiative_locked = False
+        if self._init_score_dirty:
+            enemy.initiative_score = self.init_score.value()
+            enemy.initiative_natural = None
+            enemy.initiative_tie = 0
 
     def apply_changes(self):
         if not self.atk.attacks:
@@ -278,6 +336,7 @@ class CreatureSheet(QDialog):
             enemy.speed = self.speed.value()
             enemy.regen = self.regen.value()
             enemy.initiative_bonus = self.initiative.value()
+            self._write_initiative(enemy)
             enemy.alive = enemy.hp > 0
             enemy.strategy = make_strategy(self.tactic.currentText())
             previous = {attack.name: attack for attack in enemy.attacks}
