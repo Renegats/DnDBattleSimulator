@@ -14,6 +14,22 @@ def _optional_int(value):
 from observer import Subject
 from battle_strategies import BattleStrategy, RandomStrategy
 
+_HP_HOOKS = []
+
+
+def register_hp_hook(hook):
+    """Подписка на изменение хитов. Хук не должен ронять бой."""
+    if hook not in _HP_HOOKS:
+        _HP_HOOKS.append(hook)
+
+
+def _emit_hp(enemy, kind, amount, before, after):
+    for hook in list(_HP_HOOKS):
+        try:
+            hook(enemy, kind, amount, before, after)
+        except Exception:
+            pass
+
 
 class Attack:
     """Атака существа. magical=True — оружие считается магическим и пробивает
@@ -172,6 +188,10 @@ class Enemy(Subject):
         self.initiative_natural = None
         self.initiative_tie = 0
         self.free_move = False
+        self.temp_hp = 0
+        self.lss_character_id = None
+        self.token_color = None
+        self.lss_freshness = None
         self._rng = rng if rng is not None else random
 
     def take_damage(self, damage: int):
@@ -184,9 +204,13 @@ class Enemy(Subject):
             from conditions import clear_conditions
             clear_conditions(self)
             self.notify()
+            if actual_damage:
+                _emit_hp(self, 'damage', actual_damage, previous_hp, self.hp)
             return False
         elif self.hp != previous_hp:
             self.notify()
+        if actual_damage:
+            _emit_hp(self, 'damage', actual_damage, previous_hp, self.hp)
         return self.alive
 
     def perform_attack(self, attack: Attack, target_ac: int,
@@ -254,6 +278,7 @@ class Enemy(Subject):
         gained = self.hp - before
         if gained:
             self.notify()
+            _emit_hp(self, 'heal', gained, before, self.hp)
         return gained
 
     def regenerate(self):
@@ -262,6 +287,7 @@ class Enemy(Subject):
             self.hp = min(self.max_hp, self.hp + self.regen)
             if self.hp != prev_hp:
                 self.notify()
+                _emit_hp(self, 'heal', self.hp - prev_hp, prev_hp, self.hp)
 
     def to_dict(self):
         return {
@@ -298,6 +324,10 @@ class Enemy(Subject):
             'initiative_natural': _optional_int(getattr(self, 'initiative_natural', None)),
             'initiative_tie': int(getattr(self, 'initiative_tie', 0) or 0),
             'free_move': bool(getattr(self, 'free_move', False)),
+            'temp_hp': int(getattr(self, 'temp_hp', 0) or 0),
+            'lss_character_id': getattr(self, 'lss_character_id', None) or None,
+            'token_color': getattr(self, 'token_color', None) or None,
+            'lss_freshness': getattr(self, 'lss_freshness', None) or None,
         }
 
     @classmethod
@@ -353,6 +383,13 @@ class Enemy(Subject):
         except (TypeError, ValueError):
             enemy.initiative_tie = 0
         enemy.free_move = bool(data.get('free_move') or False)
+        try:
+            enemy.temp_hp = max(0, int(data.get('temp_hp') or 0))
+        except (TypeError, ValueError):
+            enemy.temp_hp = 0
+        enemy.lss_character_id = data.get('lss_character_id') or None
+        enemy.token_color = data.get('token_color') or None
+        enemy.lss_freshness = data.get('lss_freshness') or None
 
         strategy_type = data.get('strategy_type', 'RandomStrategy')
         from battle_strategies import (AggressiveStrategy, DefensiveStrategy,

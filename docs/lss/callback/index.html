@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Long Story Short — возврат в симулятор</title>
+  <style>
+    :root {
+      --bg: #1f2329;
+      --card: #2b3038;
+      --fg: #ece7dc;
+      --muted: #b7b1a6;
+      --accent: #d4a054;
+      --ok: #7dcea0;
+      --bad: #e07a6a;
+      --line: #3d4450;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      font-family: "Segoe UI", "PT Sans", sans-serif;
+      background: radial-gradient(circle at top, #2c333d, var(--bg));
+      color: var(--fg);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+    }
+    main {
+      width: min(640px, 100%);
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: 16px;
+      padding: 28px 28px 24px;
+      box-shadow: 0 18px 40px rgba(0, 0, 0, 0.28);
+    }
+    h1 { margin: 0 0 8px; font-size: 1.45rem; }
+    p { line-height: 1.5; color: var(--muted); }
+    .status { color: var(--fg); font-weight: 600; }
+    .ok { color: var(--ok); }
+    .bad { color: var(--bad); }
+    label { display: block; margin: 16px 0 6px; color: var(--muted); font-size: 0.92rem; }
+    textarea, input {
+      width: 100%;
+      background: #1b1f25;
+      color: var(--fg);
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      padding: 10px 12px;
+      font: inherit;
+    }
+    textarea { min-height: 84px; resize: vertical; }
+    .row { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 14px; }
+    button, a.button {
+      appearance: none;
+      border: 0;
+      border-radius: 10px;
+      padding: 10px 16px;
+      background: var(--accent);
+      color: #1d160c;
+      font: inherit;
+      font-weight: 700;
+      cursor: pointer;
+      text-decoration: none;
+    }
+    button.secondary, a.button.secondary {
+      background: transparent;
+      color: var(--fg);
+      border: 1px solid var(--line);
+    }
+    .hint { font-size: 0.92rem; }
+    .hidden { display: none; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Возврат из Long Story Short</h1>
+    <p id="lead" class="status">Читаем ответ авторизации…</p>
+    <p id="detail" class="hint"></p>
+
+    <section id="fallback" class="hidden">
+      <p class="hint">
+        Если окно симулятора не открылось само, скопируйте код или всю строку возврата
+        и вставьте её в окне «Long Story Short». Код действует <strong>60 секунд</strong>
+        и используется один раз.
+      </p>
+      <label for="codeBox">Код авторизации</label>
+      <input id="codeBox" readonly>
+      <label for="returnBox">Строка возврата</label>
+      <textarea id="returnBox" readonly></textarea>
+      <div class="row">
+        <button type="button" id="copyBtn">Скопировать</button>
+        <a class="button secondary hidden" id="localLink" href="#">Открыть в симуляторе</a>
+      </div>
+      <p id="copyStatus" class="hint"></p>
+    </section>
+  </main>
+  <script>
+    (function () {
+      var params = new URLSearchParams(window.location.search);
+      var code = params.get("code") || "";
+      var state = params.get("state") || "";
+      var error = params.get("error") || "";
+      var errorDescription = params.get("error_description") || "";
+      var lead = document.getElementById("lead");
+      var detail = document.getElementById("detail");
+      var fallback = document.getElementById("fallback");
+      var codeBox = document.getElementById("codeBox");
+      var returnBox = document.getElementById("returnBox");
+      var copyBtn = document.getElementById("copyBtn");
+      var copyStatus = document.getElementById("copyStatus");
+      var localLink = document.getElementById("localLink");
+
+      function portFromState(value) {
+        if (!value) return null;
+        var text = String(value);
+        var match = text.match(/(?:^|[.~_-])(?:p|port)?[=:]?(\d{4,5})$/i);
+        if (!match) {
+          match = text.match(/(?:port|p)[=:_-](\d{4,5})/i);
+        }
+        if (!match) return null;
+        var port = parseInt(match[1], 10);
+        if (port >= 1024 && port <= 65535) return port;
+        return null;
+      }
+
+      function localCallbackUrl(port) {
+        var next = new URLSearchParams();
+        if (code) next.set("code", code);
+        if (state) next.set("state", state);
+        if (error) next.set("error", error);
+        if (errorDescription) next.set("error_description", errorDescription);
+        return "http://127.0.0.1:" + port + "/callback?" + next.toString();
+      }
+
+      function showFallback(message, kind) {
+        lead.textContent = message;
+        lead.className = "status " + (kind || "");
+        fallback.classList.remove("hidden");
+        codeBox.value = code;
+        returnBox.value = window.location.href;
+      }
+
+      copyBtn.addEventListener("click", function () {
+        var text = returnBox.value || codeBox.value;
+        function done(ok) {
+          copyStatus.textContent = ok
+            ? "Скопировано. Вставьте строку в окно симулятора."
+            : "Не удалось скопировать автоматически — выделите строку вручную.";
+        }
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(text).then(function () { done(true); }, function () { done(false); });
+        } else {
+          returnBox.select();
+          try { done(document.execCommand("copy")); }
+          catch (err) { done(false); }
+        }
+      });
+
+      if (error) {
+        showFallback("Авторизация не завершена.", "bad");
+        detail.textContent = errorDescription
+          ? (error + ": " + errorDescription)
+          : ("LSS вернул ошибку: " + error + ".");
+        return;
+      }
+
+      if (!code) {
+        showFallback("В адресе нет кода авторизации.", "bad");
+        detail.textContent = "Откройте эту страницу только после согласия в Long Story Short.";
+        return;
+      }
+
+      var port = portFromState(state);
+      var localUrl = port ? localCallbackUrl(port) : "";
+      showFallback("Код получен. Передаём его в симулятор…", "ok");
+      detail.textContent = "Код действует 60 секунд. Если симулятор не подхватил его сам, скопируйте строку ниже.";
+
+      if (!port) {
+        lead.textContent = "Код получен. Вставьте его в окно симулятора.";
+        return;
+      }
+
+      localLink.href = localUrl;
+      localLink.classList.remove("hidden");
+
+      try {
+        fetch(localUrl, { mode: "no-cors", cache: "no-store" }).catch(function () {});
+      } catch (err) {}
+
+      var redirected = false;
+      try {
+        window.location.replace(localUrl);
+        redirected = true;
+      } catch (err) {}
+
+      window.setTimeout(function () {
+        if (document.visibilityState === "hidden") return;
+        lead.textContent = "Автоматический переход в симулятор не сработал.";
+        lead.className = "status";
+        detail.textContent = "Скопируйте код или строку возврата и вставьте их в окне «Long Story Short». Код действует 60 секунд.";
+      }, redirected ? 1800 : 400);
+    })();
+  </script>
+</body>
+</html>

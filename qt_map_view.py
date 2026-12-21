@@ -829,7 +829,7 @@ class MapView(QGraphicsView):
         colors = SIDE_PALETTES[o['sides']]
         no_pen = QPen(Qt.PenStyle.NoPen)
         for i, side in enumerate(self._sides):
-            color = QColor(colors[i % len(colors)])
+            side_color = QColor(colors[i % len(colors)])
             for en in sorted(side, key=lambda e: (e.alive, bm.cells_of(e))):
                 pos = bm.get_pos(en)
                 if not pos:
@@ -842,6 +842,10 @@ class MapView(QGraphicsView):
                 cx, cy = pos[0] * c + side_px / 2, pos[1] * c + side_px / 2
                 is_sel = id(en) in self._selection_ids or en is selected
                 is_primary = en is selected
+                custom = getattr(en, 'token_color', None)
+                color = QColor(custom) if custom else side_color
+                if not color.isValid():
+                    color = side_color
 
                 if is_primary and o['glow']:
                     R = side_px * 0.95

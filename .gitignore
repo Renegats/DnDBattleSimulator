@@ -1,3 +1,5 @@
 .bestiary_cache/
 __pycache__/
 *.pyc
+lss_session.json
+lss_session.json.tmp

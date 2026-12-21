@@ -152,5 +152,14 @@
 | Карта, BFS, дрейф, клики | `battle_map_model.py`, `qt_map_view.py` |
 | Сохранение и загрузка с `custom_types` | `qt_app.py` |
 | Журнал боя | `combat_log.py`, `qt_combat_log.py` |
+| Комната Long Story Short | `lss_api.py`, `lss_map.py`, `lss_sync.py`, `qt_lss.py`, `docs/lss/callback/` |
+
+## Long Story Short
+
+Пункт «Бой → Комната Long Story Short…» открывает немодальное окно. Пока мастер сам не подключит комнату, симулятор работает как раньше.
+
+Авторизация — OAuth 2.0 Authorization Code + PKCE (`S256`) без `client_secret`. Callback для GitHub Pages лежит в `docs/lss/callback/`. Чтобы страница открывалась по адресу `https://renegats.github.io/DnDBattleSimulator/lss/callback/`, в репозитории: **Settings → Pages → Deploy from a branch → `main` / `/docs`**.
+
+Токены пишутся в пользовательскую конфигурацию (`~/.config/DnDBattleSimulator/lss_session.json` или `%APPDATA%\DnDBattleSimulator\`), не в git и не в файл боя. В сохранении боя допускается только `lss_character_id` у существа. Во время автобоя и пакетной симуляции команды в LSS не отправляются.
 
 
