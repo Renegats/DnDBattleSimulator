@@ -513,7 +513,8 @@ def run_batch(snapshot, *, battles=1000, seed=1, max_rounds=40, auto_move=True,
               crit_mode='double_all', workers=1, progress=None, cancel=None):
     """N боёв. progress(dict) зовётся из того же потока, что и run_batch."""
     from lss_sync import block_commands
-    with block_commands():
+    from player_screen import batch_simulation
+    with block_commands(), batch_simulation():
         return _run_batch_unlocked(
             snapshot, battles=battles, seed=seed, max_rounds=max_rounds,
             auto_move=auto_move, crit_mode=crit_mode, workers=workers,

@@ -1,0 +1,498 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Экран игрока</title>
+  <style>
+    :root {
+      --bg: #2b2d31;
+      --bg-2: #1e1f22;
+      --panel: #2f3136;
+      --field: #40444b;
+      --fg: #dcddde;
+      --muted: #96989d;
+      --accent: #5865f2;
+      --border: #202225;
+      --ok: #3ba55d;
+      --warn: #faa61a;
+      --bad: #ed4245;
+      --grid: #383b40;
+      --map: #2b2d31;
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; height: 100%; background: var(--bg-2); color: var(--fg);
+      font-family: "Segoe UI", "Noto Sans", sans-serif; }
+    body { display: flex; flex-direction: column; min-height: 100%; }
+    header {
+      display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+      padding: 10px 14px; background: var(--panel); border-bottom: 1px solid var(--border);
+    }
+    header h1 { font-size: 16px; margin: 0; font-weight: 700; }
+    .round { color: var(--accent); font-weight: 700; }
+    .live {
+      margin-left: auto; display: inline-flex; align-items: center; gap: 8px;
+      color: var(--muted); font-size: 13px;
+    }
+    .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--warn); }
+    .dot.on { background: var(--ok); }
+    .dot.off { background: var(--bad); }
+    .tools { display: flex; gap: 6px; }
+    button {
+      background: var(--field); color: var(--fg); border: 1px solid var(--border);
+      border-radius: 8px; padding: 6px 10px; cursor: pointer; font: inherit;
+    }
+    button:hover { border-color: var(--accent); }
+    main { flex: 1; display: grid; grid-template-columns: 1fr 320px; min-height: 0; }
+    .stage { position: relative; min-height: 280px; background: var(--map); overflow: hidden; }
+    canvas { display: block; width: 100%; height: 100%; touch-action: none; cursor: grab; }
+    canvas.drag { cursor: grabbing; }
+    aside {
+      background: var(--panel); border-left: 1px solid var(--border);
+      display: flex; flex-direction: column; min-height: 0;
+    }
+    .block { padding: 12px; border-bottom: 1px solid var(--border); }
+    .block h2 { margin: 0 0 8px; font-size: 13px; color: var(--muted); font-weight: 700;
+      text-transform: uppercase; letter-spacing: .04em; }
+    .init { list-style: none; margin: 0; padding: 0; max-height: 38vh; overflow: auto; }
+    .init li {
+      display: grid; grid-template-columns: 36px 1fr auto; gap: 8px; align-items: center;
+      padding: 6px 8px; border-radius: 8px; margin-bottom: 4px; background: var(--bg);
+    }
+    .init li.active { outline: 2px solid var(--accent); background: #35384a; }
+    .init li.dead { opacity: .45; }
+    .score { font-weight: 700; text-align: center; }
+    .who { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .st { font-size: 12px; color: var(--muted); }
+    .log { flex: 1; overflow: auto; padding: 8px 12px 16px; }
+    .log .row { padding: 6px 0; border-bottom: 1px solid #26282c; font-size: 13px; line-height: 1.35; }
+    .log .rnd { color: var(--accent); font-weight: 700; margin-top: 8px; }
+    .empty { color: var(--muted); font-size: 13px; }
+    .sheet-toggle { display: none; }
+    @media (max-width: 860px) {
+      main { grid-template-columns: 1fr; grid-template-rows: 1fr auto; }
+      aside {
+        border-left: none; border-top: 1px solid var(--border);
+        max-height: 46vh;
+      }
+      aside.collapsed { max-height: 44px; overflow: hidden; }
+      .sheet-toggle { display: inline-flex; }
+      .init { max-height: 18vh; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Экран игрока</h1>
+    <div class="round" id="roundLabel">Раунд 0</div>
+    <div class="tools">
+      <button type="button" id="zoomOut" title="Отдалить">−</button>
+      <button type="button" id="zoomIn" title="Приблизить">+</button>
+      <button type="button" id="fitBtn" title="Вместить карту">Вместить карту</button>
+      <button type="button" class="sheet-toggle" id="sheetBtn">Панель</button>
+    </div>
+    <div class="live"><span class="dot" id="liveDot"></span><span id="liveText">Переподключение…</span></div>
+  </header>
+  <main>
+    <div class="stage" id="stage">
+      <canvas id="map"></canvas>
+    </div>
+    <aside id="side">
+      <div class="block" id="initBlock">
+        <h2>Порядок хода</h2>
+        <ol class="init" id="initList"></ol>
+      </div>
+      <div class="block" style="border-bottom:none;padding-bottom:0">
+        <h2>Журнал сражения</h2>
+      </div>
+      <div class="log" id="logBox"></div>
+    </aside>
+  </main>
+  <script>
+  (function () {
+    const TERRAIN = {
+      wall: { fill: "rgba(74,81,96,0.92)", edge: "#bac2ce", mark: "wall" },
+      difficult: { fill: "rgba(138,154,74,0.43)", edge: "#d6e096", mark: "hatch" },
+      water: { fill: "rgba(46,134,171,0.59)", edge: "#d6f3ff", mark: "wave" },
+      half: { fill: "rgba(224,179,65,0.47)", edge: "#ffe08a", mark: "half" },
+      three_quarters: { fill: "rgba(224,122,61,0.59)", edge: "#ffd6ba", mark: "three" },
+      total: { fill: "rgba(142,61,85,0.67)", edge: "#ffd0dc", mark: "total" }
+    };
+    const STATUS_COLOR = {
+      "Невредим": "#3ba55d",
+      "Ранен": "#faa61a",
+      "Тяжело ранен": "#e67e22",
+      "При смерти": "#ed4245",
+      "Повержен": "#72767d"
+    };
+
+    const canvas = document.getElementById("map");
+    const ctx = canvas.getContext("2d");
+    const stage = document.getElementById("stage");
+    const initList = document.getElementById("initList");
+    const logBox = document.getElementById("logBox");
+    const initBlock = document.getElementById("initBlock");
+    const roundLabel = document.getElementById("roundLabel");
+    const liveDot = document.getElementById("liveDot");
+    const liveText = document.getElementById("liveText");
+    const side = document.getElementById("side");
+
+    let state = null;
+    let scale = 1;
+    let panX = 0;
+    let panY = 0;
+    let dragging = false;
+    let lastX = 0;
+    let lastY = 0;
+    let pinch = null;
+    let stickLog = true;
+    let source = null;
+    let retryTimer = null;
+
+    function setLive(mode) {
+      liveDot.className = "dot" + (mode === "on" ? " on" : mode === "off" ? " off" : "");
+      liveText.textContent = mode === "on" ? "В эфире" : "Переподключение…";
+    }
+
+    function resize() {
+      const rect = stage.getBoundingClientRect();
+      const dpr = window.devicePixelRatio || 1;
+      canvas.width = Math.max(1, Math.floor(rect.width * dpr));
+      canvas.height = Math.max(1, Math.floor(rect.height * dpr));
+      canvas.style.width = rect.width + "px";
+      canvas.style.height = rect.height + "px";
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      draw();
+    }
+
+    function cellSize() {
+      if (!state) return 28;
+      return 32;
+    }
+
+    function fitMap() {
+      if (!state) return;
+      const rect = stage.getBoundingClientRect();
+      const cs = cellSize();
+      const w = state.map.width * cs;
+      const h = state.map.height * cs;
+      const pad = 24;
+      scale = Math.max(0.2, Math.min((rect.width - pad) / w, (rect.height - pad) / h));
+      panX = (rect.width - w * scale) / 2;
+      panY = (rect.height - h * scale) / 2;
+      draw();
+    }
+
+    function zoomAt(factor, cx, cy) {
+      const next = Math.min(4, Math.max(0.2, scale * factor));
+      const wx = (cx - panX) / scale;
+      const wy = (cy - panY) / scale;
+      scale = next;
+      panX = cx - wx * scale;
+      panY = cy - wy * scale;
+      draw();
+    }
+
+    function initials(name) {
+      const parts = String(name || "?").replace(/_/g, " ").trim().split(/\s+/);
+      if (!parts[0]) return "?";
+      if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+      return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
+    }
+
+    function drawTerrain(cell, t) {
+      const style = TERRAIN[t.kind] || TERRAIN.wall;
+      const x = t.x * cell;
+      const y = t.y * cell;
+      ctx.fillStyle = style.fill;
+      ctx.fillRect(x, y, cell, cell);
+      ctx.strokeStyle = style.edge;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(x + 0.5, y + 0.5, cell - 1, cell - 1);
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(x, y, cell, cell);
+      ctx.clip();
+      ctx.strokeStyle = style.edge;
+      if (style.mark === "wall") {
+        ctx.fillStyle = "rgba(20,22,26,0.35)";
+        ctx.fillRect(x, y, cell, cell);
+      } else if (style.mark === "hatch") {
+        for (let i = -cell; i < cell * 2; i += 7) {
+          ctx.beginPath();
+          ctx.moveTo(x + i, y);
+          ctx.lineTo(x + i + cell, y + cell);
+          ctx.stroke();
+        }
+      } else if (style.mark === "wave") {
+        ctx.beginPath();
+        ctx.moveTo(x + 3, y + cell * 0.55);
+        ctx.quadraticCurveTo(x + cell * 0.3, y + cell * 0.35, x + cell * 0.55, y + cell * 0.55);
+        ctx.quadraticCurveTo(x + cell * 0.8, y + cell * 0.75, x + cell - 3, y + cell * 0.5);
+        ctx.stroke();
+      } else if (style.mark === "half" || style.mark === "three" || style.mark === "total") {
+        ctx.fillStyle = style.edge;
+        ctx.font = "bold " + Math.max(9, cell * 0.32) + "px sans-serif";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        const label = style.mark === "half" ? "½" : style.mark === "three" ? "¾" : "П";
+        ctx.fillText(label, x + cell / 2, y + cell / 2);
+      }
+      ctx.restore();
+    }
+
+    function draw() {
+      const rect = stage.getBoundingClientRect();
+      ctx.clearRect(0, 0, rect.width, rect.height);
+      ctx.fillStyle = "#2b2d31";
+      ctx.fillRect(0, 0, rect.width, rect.height);
+      if (!state) return;
+      const cell = cellSize();
+      ctx.save();
+      ctx.translate(panX, panY);
+      ctx.scale(scale, scale);
+      const w = state.map.width * cell;
+      const h = state.map.height * cell;
+      ctx.fillStyle = "#313338";
+      ctx.fillRect(0, 0, w, h);
+      (state.map.terrain || []).forEach(function (t) { drawTerrain(cell, t); });
+      ctx.strokeStyle = "#383b40";
+      ctx.lineWidth = 1 / scale;
+      for (let x = 0; x <= state.map.width; x++) {
+        ctx.beginPath(); ctx.moveTo(x * cell, 0); ctx.lineTo(x * cell, h); ctx.stroke();
+      }
+      for (let y = 0; y <= state.map.height; y++) {
+        ctx.beginPath(); ctx.moveTo(0, y * cell); ctx.lineTo(w, y * cell); ctx.stroke();
+      }
+      const tokens = (state.tokens || []).slice().sort(function (a, b) {
+        return (a.alive === b.alive) ? (a.size_cells - b.size_cells) : (a.alive ? 1 : -1);
+      });
+      tokens.forEach(function (tok) {
+        if (tok.x == null || tok.y == null) return;
+        const span = tok.size_cells || 1;
+        const pad = Math.max(2, span * cell * 0.08);
+        const x = tok.x * cell + pad;
+        const y = tok.y * cell + pad;
+        const box = span * cell - pad * 2;
+        ctx.save();
+        if (!tok.alive) ctx.globalAlpha = 0.45;
+        if (tok.active) {
+          ctx.beginPath();
+          ctx.arc(x + box / 2, y + box / 2, box * 0.72, 0, Math.PI * 2);
+          ctx.fillStyle = "rgba(88,101,242,0.35)";
+          ctx.fill();
+        }
+        ctx.beginPath();
+        if (span >= 2) {
+          const r = Math.max(4, box * 0.14);
+          roundRect(x, y, box, box, r);
+        } else {
+          ctx.arc(x + box / 2, y + box / 2, box / 2, 0, Math.PI * 2);
+        }
+        ctx.fillStyle = tok.alive ? (tok.color || "#888") : "#555555";
+        ctx.fill();
+        ctx.lineWidth = tok.active ? 3 : 1.5;
+        ctx.strokeStyle = tok.active ? "#ffffff" : "#111";
+        ctx.stroke();
+        ctx.fillStyle = "#fff";
+        ctx.font = "bold " + Math.max(9, box * 0.32) + "px sans-serif";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(initials(tok.name), x + box / 2, y + box / 2 - 2);
+        const barW = box;
+        const barH = Math.max(4, box * 0.12);
+        const barY = y + box - barH - 1;
+        ctx.fillStyle = "rgba(0,0,0,0.45)";
+        ctx.fillRect(x, barY, barW, barH);
+        if (tok.hp != null && tok.max_hp) {
+          const ratio = Math.max(0, Math.min(1, tok.hp / tok.max_hp));
+          ctx.fillStyle = ratio > 0.5 ? "#3ba55d" : ratio > 0.25 ? "#faa61a" : "#ed4245";
+          ctx.fillRect(x, barY, barW * ratio, barH);
+        } else {
+          ctx.fillStyle = STATUS_COLOR[tok.hp_status] || "#72767d";
+          ctx.fillRect(x, barY, barW, barH);
+        }
+        const marks = tok.conditions || [];
+        marks.slice(0, 4).forEach(function (c, i) {
+          const bw = Math.max(12, box * 0.28);
+          const bh = Math.max(9, box * 0.2);
+          const bx = x + i * (bw + 1);
+          const by = y - bh + 2;
+          ctx.fillStyle = c.color || "#555";
+          ctx.fillRect(bx, by, bw, bh);
+          ctx.fillStyle = "#fff";
+          ctx.font = "bold " + Math.max(7, bh * 0.7) + "px sans-serif";
+          ctx.fillText(c.short || "?", bx + bw / 2, by + bh / 2);
+        });
+        ctx.restore();
+      });
+      ctx.restore();
+    }
+
+    function roundRect(x, y, w, h, r) {
+      ctx.beginPath();
+      ctx.moveTo(x + r, y);
+      ctx.arcTo(x + w, y, x + w, y + h, r);
+      ctx.arcTo(x + w, y + h, x, y + h, r);
+      ctx.arcTo(x, y + h, x, y, r);
+      ctx.arcTo(x, y, x + w, y, r);
+      ctx.closePath();
+    }
+
+    function hpText(row) {
+      if (row.hp != null && row.max_hp != null) return row.hp + "/" + row.max_hp;
+      return row.hp_status || "";
+    }
+
+    function renderSide(data) {
+      roundLabel.textContent = "Раунд " + (data.round || 0);
+      const privacy = data.privacy || {};
+      initBlock.style.display = privacy.show_initiative === false ? "none" : "";
+      initList.innerHTML = "";
+      if (privacy.show_initiative === false) {
+        /* скрыто мастером */
+      } else if (!(data.initiative || []).length) {
+        const li = document.createElement("li");
+        li.className = "empty";
+        li.textContent = "Порядок хода появится вместе с существами.";
+        initList.appendChild(li);
+      } else {
+        data.initiative.forEach(function (row) {
+          const li = document.createElement("li");
+          if (row.active) li.classList.add("active");
+          if (!row.alive) li.classList.add("dead");
+          li.innerHTML = '<div class="score"></div><div class="who"></div><div class="st"></div>';
+          li.children[0].textContent = row.score == null ? "—" : String(row.score);
+          li.children[1].textContent = row.name;
+          li.children[1].style.color = row.color || "";
+          li.children[2].textContent = hpText(row);
+          initList.appendChild(li);
+        });
+      }
+      const atBottom = logBox.scrollHeight - logBox.scrollTop - logBox.clientHeight < 40;
+      logBox.innerHTML = "";
+      if (privacy.show_log === false) {
+        const p = document.createElement("div");
+        p.className = "empty";
+        p.textContent = "Мастер скрыл журнал сражения.";
+        logBox.appendChild(p);
+      } else if (!(data.log || []).length) {
+        const p = document.createElement("div");
+        p.className = "empty";
+        p.textContent = "Записей пока нет.";
+        logBox.appendChild(p);
+      } else {
+        let lastRound = null;
+        data.log.forEach(function (ev) {
+          if (ev.round && ev.round !== lastRound) {
+            lastRound = ev.round;
+            const h = document.createElement("div");
+            h.className = "rnd";
+            h.textContent = "Раунд " + ev.round;
+            logBox.appendChild(h);
+          }
+          if (!ev.text || ev.kind === "round_start") return;
+          const row = document.createElement("div");
+          row.className = "row";
+          row.textContent = ev.text;
+          logBox.appendChild(row);
+        });
+      }
+      if (stickLog || atBottom) logBox.scrollTop = logBox.scrollHeight;
+    }
+
+    function applyState(data) {
+      const first = !state;
+      state = data;
+      renderSide(data);
+      if (first) fitMap();
+      else draw();
+    }
+
+    function connect() {
+      if (source) {
+        source.close();
+        source = null;
+      }
+      setLive("wait");
+      source = new EventSource("/api/events");
+      source.addEventListener("state", function (ev) {
+        try { applyState(JSON.parse(ev.data)); setLive("on"); }
+        catch (err) { /* битый кадр пропускаем */ }
+      });
+      source.onopen = function () { setLive("on"); };
+      source.onerror = function () {
+        setLive("wait");
+        if (source) { source.close(); source = null; }
+        if (retryTimer) clearTimeout(retryTimer);
+        retryTimer = setTimeout(connect, 1500);
+      };
+    }
+
+    canvas.addEventListener("wheel", function (e) {
+      e.preventDefault();
+      const rect = canvas.getBoundingClientRect();
+      zoomAt(e.deltaY < 0 ? 1.12 : 0.89, e.clientX - rect.left, e.clientY - rect.top);
+    }, { passive: false });
+    canvas.addEventListener("pointerdown", function (e) {
+      dragging = true;
+      lastX = e.clientX;
+      lastY = e.clientY;
+      canvas.classList.add("drag");
+      canvas.setPointerCapture(e.pointerId);
+    });
+    canvas.addEventListener("pointermove", function (e) {
+      if (!dragging) return;
+      panX += e.clientX - lastX;
+      panY += e.clientY - lastY;
+      lastX = e.clientX;
+      lastY = e.clientY;
+      draw();
+    });
+    function endDrag() { dragging = false; canvas.classList.remove("drag"); }
+    canvas.addEventListener("pointerup", endDrag);
+    canvas.addEventListener("pointercancel", endDrag);
+    canvas.addEventListener("touchstart", function (e) {
+      if (e.touches.length === 2) {
+        const a = e.touches[0], b = e.touches[1];
+        pinch = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+      }
+    }, { passive: true });
+    canvas.addEventListener("touchmove", function (e) {
+      if (e.touches.length === 2 && pinch) {
+        e.preventDefault();
+        const a = e.touches[0], b = e.touches[1];
+        const dist = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+        const rect = canvas.getBoundingClientRect();
+        const cx = (a.clientX + b.clientX) / 2 - rect.left;
+        const cy = (a.clientY + b.clientY) / 2 - rect.top;
+        zoomAt(dist / pinch, cx, cy);
+        pinch = dist;
+      }
+    }, { passive: false });
+    canvas.addEventListener("touchend", function () { pinch = null; });
+
+    document.getElementById("zoomIn").onclick = function () {
+      const rect = stage.getBoundingClientRect();
+      zoomAt(1.15, rect.width / 2, rect.height / 2);
+    };
+    document.getElementById("zoomOut").onclick = function () {
+      const rect = stage.getBoundingClientRect();
+      zoomAt(0.87, rect.width / 2, rect.height / 2);
+    };
+    document.getElementById("fitBtn").onclick = fitMap;
+    document.getElementById("sheetBtn").onclick = function () {
+      side.classList.toggle("collapsed");
+    };
+    logBox.addEventListener("scroll", function () {
+      stickLog = logBox.scrollHeight - logBox.scrollTop - logBox.clientHeight < 40;
+    });
+    window.addEventListener("resize", function () { resize(); });
+
+    fetch("/api/state").then(function (r) { return r.json(); }).then(applyState).catch(function () {});
+    resize();
+    connect();
+  })();
+  </script>
+</body>
+</html>

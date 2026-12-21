@@ -41,6 +41,8 @@ from qt_editors import SideCreatorDialog, Section, STRATS, make_strategy
 from qt_creature_sheet import AddCreatureDialog, CreatureSheet
 from lss_sync import LssSync, block_commands, set_active_sync
 from qt_lss import LssBridge, LssDialog
+from player_screen import default_privacy
+from qt_player_screen import PlayerScreenController
 
 from battle_map_model import BattleMap
 
@@ -140,6 +142,9 @@ class MainWindow(QMainWindow):
         self.lss_sync = LssSync(on_event=self._emit_lss)
         self.lss_dialog = None
         self._lss_auto_block = None
+        self.player_privacy = default_privacy()
+        self.player_server = None
+        self.player_screen = None
 
         self._create_menus()
         self._install_history_controls()
@@ -176,6 +181,12 @@ class MainWindow(QMainWindow):
         self._lss_label.setObjectName('lss_indicator')
         self._lss_label.setToolTip('Комната Long Story Short')
         self.status.addPermanentWidget(self._lss_label)
+        self._player_label = QLabel('')
+        self._player_label.setObjectName('player_screen_indicator')
+        self._player_label.setToolTip('Трансляция экрана игрока')
+        self._player_label.hide()
+        self.status.addPermanentWidget(self._player_label)
+        self.player_screen = PlayerScreenController(self)
         self._sync_free_move_status()
         self._sync_lss_indicator()
         self.status.showMessage(
@@ -370,6 +381,9 @@ class MainWindow(QMainWindow):
             pass
         if self.lss_dialog is not None:
             self.lss_dialog.hide()
+        controller = getattr(self, 'player_screen', None)
+        if controller is not None:
+            controller.shutdown()
         if self.isVisible():
             self._save_layout()
         super().closeEvent(event)
@@ -494,6 +508,8 @@ class MainWindow(QMainWindow):
         self._side_select_menu.aboutToShow.connect(self._fill_side_select_menu)
         self._menu_action(self.menu_view, 'Журнал', lambda: self._show_dock_tab(1))
         self._menu_action(self.menu_view, 'Бестиарий', lambda: self._show_dock_tab(2))
+        self._menu_action(self.menu_view, 'Экран игрока (веб)…',
+                          self.show_player_screen, 'act_player_screen')
         self.menu_view.addSeparator()
         self.act_terrain = QAction('Рельеф', self)
         self.act_terrain.setObjectName('act_terrain')
@@ -690,9 +706,11 @@ class MainWindow(QMainWindow):
             return False
         after = capture_battle(self)
         if not self.history.commit(label, self._current, after):
+            self.notify_player_screen()
             return False
         self._current = after
         self._sync_history_actions()
+        self.notify_player_screen()
         return True
 
     def _note_selection(self):
@@ -787,6 +805,7 @@ class MainWindow(QMainWindow):
             self._suspend_history = False
         self._current = snapshot
         self._sync_history_actions()
+        self.notify_player_screen()
 
     def do_undo(self):
         if not self.history.can_undo():
@@ -2070,6 +2089,7 @@ class MainWindow(QMainWindow):
                 lab.setText(self._enemy_text(e))
                 lab.setToolTip(self._enemy_tip(e))
         self.dirty.clear()
+        self.notify_player_screen()
 
     def refresh_all_labels(self):
         for e, lab in self.enemy_labels.items():
@@ -2122,6 +2142,7 @@ class MainWindow(QMainWindow):
             ('  ·  бой завершён' if outcome == 'over' else '') +
             '  ·  линии атак на карте')
         self._commit(f'раунд {self.round_no}')
+        self.notify_player_screen()
         if outcome == 'over':
             self.pause_auto()
 
@@ -2219,11 +2240,13 @@ class MainWindow(QMainWindow):
         self._apply_manual_action()
         self.map_view.set_terrain_mode(False)
         self.map_view.set_aiming(True)
+        self.notify_player_screen(immediate=True)
         loop = QEventLoop()
         self._manual_loop = loop
         loop.exec()
         order = self._manual_order
         self._manual_actor = None
+        self.notify_player_screen()
         return order
 
     def _fill_manual_actions(self, attacker):
@@ -3901,6 +3924,28 @@ class MainWindow(QMainWindow):
             label.setText(f'LSS: {code}' if code else 'LSS: вкл.')
         else:
             label.setText('LSS: выкл.')
+
+    def notify_player_screen(self, immediate=False):
+        controller = getattr(self, 'player_screen', None)
+        if controller is not None:
+            controller.notify(immediate=immediate)
+
+    def show_player_screen(self):
+        controller = getattr(self, 'player_screen', None)
+        if controller is None:
+            return None
+        return controller.show_dialog()
+
+    def start_player_screen(self, port=8765):
+        controller = getattr(self, 'player_screen', None)
+        if controller is None:
+            return None
+        return controller.start(port)
+
+    def stop_player_screen(self):
+        controller = getattr(self, 'player_screen', None)
+        if controller is not None:
+            controller.stop()
 
     def show_lss_dialog(self):
         if self.lss_dialog is None:
