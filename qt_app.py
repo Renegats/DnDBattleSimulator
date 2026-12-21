@@ -39,6 +39,8 @@ import qt_async
 import portraits
 from qt_editors import SideCreatorDialog, Section, STRATS, make_strategy
 from qt_creature_sheet import AddCreatureDialog, CreatureSheet
+from lss_sync import LssSync, block_commands, set_active_sync
+from qt_lss import LssBridge, LssDialog
 
 from battle_map_model import BattleMap
 
@@ -133,6 +135,11 @@ class MainWindow(QMainWindow):
         self._auto_timer = QTimer(self)
         self._auto_timer.setInterval(700)
         self._auto_timer.timeout.connect(self._auto_tick)
+        self._lss_bridge = LssBridge(self)
+        self._lss_bridge.event.connect(self._on_lss_event)
+        self.lss_sync = LssSync(on_event=self._emit_lss)
+        self.lss_dialog = None
+        self._lss_auto_block = None
 
         self._create_menus()
         self._install_history_controls()
@@ -165,7 +172,12 @@ class MainWindow(QMainWindow):
         self._sel_label = QLabel('Выделено: 0')
         self._sel_label.setObjectName('selection_count')
         self.status.addPermanentWidget(self._sel_label)
+        self._lss_label = QLabel('LSS: выкл.')
+        self._lss_label.setObjectName('lss_indicator')
+        self._lss_label.setToolTip('Комната Long Story Short')
+        self.status.addPermanentWidget(self._lss_label)
         self._sync_free_move_status()
+        self._sync_lss_indicator()
         self.status.showMessage(
             'Карта — основная сцена. Правый щелчок по клетке добавляет существо, '
             'по токену — открывает карточку.')
@@ -352,6 +364,12 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event):
         self.pause_auto()
+        try:
+            self.lss_sync.stop_sse()
+        except Exception:
+            pass
+        if self.lss_dialog is not None:
+            self.lss_dialog.hide()
         if self.isVisible():
             self._save_layout()
         super().closeEvent(event)
@@ -449,6 +467,9 @@ class MainWindow(QMainWindow):
         self._menu_action(self.menu_battle, 'Показать статус', self.show_status)
         self._menu_action(self.menu_battle, 'Применить альянсы', self.apply_alliances)
         self.menu_battle.addSeparator()
+        self._menu_action(self.menu_battle, 'Комната Long Story Short…',
+                          self.show_lss_dialog, 'act_lss_room')
+        self.menu_battle.addSeparator()
         self.act_settings = self._menu_action(
             self.menu_battle, 'Настройки боя…', self._show_settings, 'act_settings')
 
@@ -526,6 +547,9 @@ class MainWindow(QMainWindow):
         self.select_tab(3)
         self._auto_timer.start()
         self._sync_auto_buttons()
+        if self._lss_auto_block is None:
+            self._lss_auto_block = block_commands()
+            self._lss_auto_block.__enter__()
         self.status.showMessage('Автобой. Пауза остановит его после текущего раунда.')
         self._auto_tick()
 
@@ -533,6 +557,12 @@ class MainWindow(QMainWindow):
         was = self._auto_timer.isActive()
         self._auto_timer.stop()
         self._sync_auto_buttons()
+        if self._lss_auto_block is not None:
+            try:
+                self._lss_auto_block.__exit__(None, None, None)
+            except Exception:
+                pass
+            self._lss_auto_block = None
         if was:
             self.status.showMessage('Автобой на паузе.')
 
@@ -2470,7 +2500,10 @@ class MainWindow(QMainWindow):
             return
         label = (f'правка: {enemies[0].name}' if len(enemies) == 1
                  else f'правка: {len(enemies)} существ')
+        before = [(enemy, enemy.hp, int(getattr(enemy, 'temp_hp', 0) or 0))
+                  for enemy in enemies]
         sheet.write_creatures()
+        self._sync_lss_sheet_hp(before)
         self._reassign_side(enemies, sheet.chosen_side())
         focus = enemies[0]
         self.selected = focus
@@ -2614,7 +2647,9 @@ class MainWindow(QMainWindow):
         data = copy.deepcopy(enemy.to_dict())
         data['name'] = self._unique_name(enemy.name)
         data.pop('uid', None)
+        data.pop('lss_character_id', None)
         clone = Enemy.from_dict(data)
+        clone.lss_character_id = None
         clone.initiative_bonus = int(getattr(enemy, 'initiative_bonus', 0) or 0)
         side = self._ensure_side(int(getattr(enemy, 'side', 0) or 0))
         clone.side = side
@@ -3607,7 +3642,9 @@ class MainWindow(QMainWindow):
             data = copy.deepcopy(enemy.to_dict())
             data['name'] = self._unique_name(enemy.name)
             data.pop('uid', None)
+            data.pop('lss_character_id', None)
             clone = Enemy.from_dict(data)
+            clone.lss_character_id = None
             clone.initiative_bonus = int(getattr(enemy, 'initiative_bonus', 0) or 0)
             side = self._ensure_side(int(getattr(enemy, 'side', 0) or 0))
             clone.side = side
@@ -3850,6 +3887,155 @@ class MainWindow(QMainWindow):
         mode = normalize_crit_mode(value)
         idx = self.crit_mode.findData(mode)
         self.crit_mode.setCurrentIndex(idx if idx >= 0 else 0)
+
+    # ================= Long Story Short =================
+    def _emit_lss(self, kind, payload=None):
+        self._lss_bridge.event.emit(kind, payload)
+
+    def _sync_lss_indicator(self):
+        label = getattr(self, '_lss_label', None)
+        if label is None:
+            return
+        if self.lss_sync.connected:
+            code = self.lss_sync.client.room_code()
+            label.setText(f'LSS: {code}' if code else 'LSS: вкл.')
+        else:
+            label.setText('LSS: выкл.')
+
+    def show_lss_dialog(self):
+        if self.lss_dialog is None:
+            self.lss_dialog = LssDialog(self, self.lss_sync, self)
+        self.lss_dialog.refresh_from_sync()
+        self.lss_dialog.show()
+        self.lss_dialog.raise_()
+        self.lss_dialog.activateWindow()
+        return self.lss_dialog
+
+    def _sync_lss_sheet_hp(self, before):
+        if not self.lss_sync.connected:
+            return
+        for enemy, hp, temp in before:
+            delta = enemy.hp - hp
+            if delta < 0:
+                self.lss_sync.handle_hp_change(enemy, 'damage', -delta, hp, enemy.hp)
+            elif delta > 0:
+                self.lss_sync.handle_hp_change(enemy, 'heal', delta, hp, enemy.hp)
+            now_temp = int(getattr(enemy, 'temp_hp', 0) or 0)
+            if now_temp != temp:
+                self.lss_sync.send_temp_hp(enemy)
+
+    def add_lss_character(self, member, state, side=0):
+        if self._manual_loop is not None:
+            self.status.showMessage('Сначала закончите ручной ход.')
+            return None
+        side = self._ensure_side(int(side or 0))
+
+        def place(enemy):
+            self._ensure_map()
+            spot = self._nearest_free(enemy, 1, 1)
+            if spot is None:
+                QMessageBox.warning(self, 'Карта', 'Нет свободного места для существа.')
+                return
+            enemy.side = side
+            self.sides[side].append(enemy)
+            self.battle_map.place(enemy, spot[0], spot[1])
+            enemy.moved_ft = 0
+
+        enemy, created = self.lss_sync.add_or_update(
+            self.sides, member, state, side=side, place=place)
+        if enemy is None:
+            return None
+        if created and enemy not in [item for row in self.sides for item in row]:
+            return None
+        self.selected = enemy
+        self._refresh_roster(enemy)
+        if self.battle_map is not None:
+            self.map_view.rebuild(self.battle_map, self.sides, self.selected)
+        self._commit(f'LSS: {enemy.name}')
+        note = 'обновлён' if not created else 'добавлен'
+        if (state or {}).get('snapshot') is None:
+            self.status.showMessage(
+                f'{enemy.name}: {note}, лист ещё не открыт в LSS.')
+        else:
+            self.status.showMessage(f'LSS: {enemy.name} {note} на карте.')
+        if self.lss_dialog is not None:
+            self.lss_dialog.fill_table(self.lss_sync.roster)
+        return enemy
+
+    def _append_lss_journal(self, text):
+        if not text:
+            return
+        notes = self.log_panel.add_note(text)
+        self.battle_events.extend(notes)
+
+    def _on_lss_event(self, kind, payload):
+        if kind == 'oauth':
+            if self.lss_dialog is not None:
+                self.lss_dialog.complete_oauth(payload or {})
+            return
+        if kind == 'status':
+            self._sync_lss_indicator()
+            if self.lss_dialog is not None:
+                self.lss_dialog.status.setText(str(payload or self.lss_sync.status))
+            return
+        if kind == 'error':
+            self.status.showMessage(str(payload or 'Ошибка LSS'))
+            if self.lss_dialog is not None:
+                self.lss_dialog.status.setText(str(payload or 'Ошибка LSS'))
+            return
+        if kind == 'connected':
+            set_active_sync(self.lss_sync)
+            self._sync_lss_indicator()
+            if self.lss_dialog is not None:
+                self.lss_dialog.refresh_from_sync()
+            self.status.showMessage('Комната Long Story Short подключена.')
+            return
+        if kind == 'roster':
+            if self.lss_dialog is not None:
+                self.lss_dialog.fill_table(payload or [])
+                self.lss_dialog.refresh_from_sync()
+            return
+        if kind == 'roster_raw':
+            if self.lss_sync.connected:
+                threading_reload = True
+                if threading_reload:
+                    import threading
+                    threading.Thread(
+                        target=self._reload_lss_roster_safe, daemon=True,
+                        name='lss-roster-sse').start()
+            return
+        if kind == 'character':
+            if not self.lss_sync.receive_sse:
+                return
+            enemy = self.lss_sync.apply_character_to_battle(self.sides, payload or {})
+            if enemy is not None:
+                self.refresh_all_labels()
+                if self.battle_map is not None:
+                    self.map_view.rebuild(self.battle_map, self.sides, self.selected)
+            if self.lss_dialog is not None:
+                self.lss_dialog.fill_table(self.lss_sync.roster)
+            return
+        if kind == 'roll':
+            text = self.lss_sync.journal_roll(payload or {}, self.sides)
+            self._append_lss_journal(text)
+            return
+        if kind == 'spell.cast':
+            text = self.lss_sync.journal_spell(payload or {}, self.sides)
+            self._append_lss_journal(text)
+            return
+        if kind == 'journal':
+            if payload:
+                notes = self.log_panel.add_note(str(payload))
+                self.battle_events.extend(notes)
+            return
+        if kind == 'command':
+            return
+
+    def _reload_lss_roster_safe(self):
+        try:
+            self.lss_sync.refresh_roster()
+        except Exception as exc:
+            self._emit_lss('error', str(exc))
 
     # ================= настройки =================
     def save_settings(self):
