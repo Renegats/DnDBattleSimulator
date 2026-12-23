@@ -15,6 +15,7 @@ from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse
 
+import portraits
 from battle_history import ensure_uid
 from battle_round import dex_score
 from combat_log import CombatEvent, _hp_subject_side, _strip_hp_fraction
@@ -322,6 +323,7 @@ def serialize_player_state(source, privacy=None):
                 'ally': side_index == ally_side,
                 'hp_status': hp_status(getattr(enemy, 'hp', 0),
                                        getattr(enemy, 'max_hp', 0), alive),
+                'portrait': portraits.portrait_key_for_enemy(enemy),
             }
             if _show_exact_hp(side_index, privacy):
                 token['hp'] = int(getattr(enemy, 'hp', 0) or 0)
@@ -369,6 +371,15 @@ def serialize_player_state(source, privacy=None):
                 'label': KIND_LABEL.get(kind, kind),
             })
 
+    background = None
+    bg_path = None
+    if map_view is not None:
+        bg_path = getattr(map_view, 'background_path', None)
+    if not bg_path:
+        bg_path = getattr(source, 'map_bg', None)
+    if bg_path and os.path.exists(bg_path):
+        background = portraits.portrait_stamp(bg_path)
+
     log = []
     if privacy['show_log']:
         for event in getattr(source, 'battle_events', None) or []:
@@ -392,6 +403,7 @@ def serialize_player_state(source, privacy=None):
             'width': width,
             'height': height,
             'terrain': terrain,
+            'background': background,
         },
         'sides': side_rows,
         'tokens': tokens,
@@ -412,7 +424,7 @@ def empty_player_state(privacy=None):
     return {
         'round': 0,
         'active_id': None,
-        'map': {'width': 24, 'height': 16, 'terrain': []},
+        'map': {'width': 24, 'height': 16, 'terrain': [], 'background': None},
         'sides': [],
         'tokens': [],
         'initiative': [],
@@ -439,6 +451,12 @@ class _PlayerHandler(BaseHTTPRequestHandler):
         if path == '/api/events':
             self._serve_sse()
             return
+        if path.startswith('/api/portrait/'):
+            self._send_portrait(path[len('/api/portrait/'):])
+            return
+        if path == '/api/map-background':
+            self._send_map_background()
+            return
         self._send_text(404, 'Не найдено')
 
     def do_POST(self):
@@ -459,6 +477,12 @@ class _PlayerHandler(BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header('Cache-Control', 'no-store')
             self.end_headers()
+            return
+        if path.startswith('/api/portrait/'):
+            self._send_portrait(path[len('/api/portrait/'):], head=True)
+            return
+        if path == '/api/map-background':
+            self._send_map_background(head=True)
             return
         self.send_response(404)
         self.end_headers()
@@ -491,6 +515,52 @@ class _PlayerHandler(BaseHTTPRequestHandler):
         self.send_header('Cache-Control', 'no-store')
         self.end_headers()
         self.wfile.write(body)
+
+    def _send_bytes(self, body, content_type, *, cache='no-store', head=False):
+        self.send_response(200)
+        self.send_header('Content-Type', content_type)
+        self.send_header('Content-Length', str(len(body)))
+        self.send_header('Cache-Control', cache)
+        self.end_headers()
+        if not head:
+            self.wfile.write(body)
+
+    def _send_portrait(self, key, head=False):
+        key = (key or '').strip().strip('/')
+        resolved = portraits.resolve_portrait(key)
+        if resolved is None:
+            self._send_text(404, 'Портрет не найден')
+            return
+        path, mime = resolved
+        try:
+            with open(path, 'rb') as handle:
+                body = handle.read()
+        except OSError:
+            self._send_text(404, 'Портрет не найден')
+            return
+        self._send_bytes(body, mime, cache='public, max-age=86400, immutable', head=head)
+
+    def _send_map_background(self, head=False):
+        resolved = self.server.owner.map_background()
+        if resolved is None:
+            self._send_text(404, 'Фон карты не задан')
+            return
+        path, mime = resolved
+        try:
+            with open(path, 'rb') as handle:
+                body = handle.read()
+        except OSError:
+            self._send_text(404, 'Фон карты не задан')
+            return
+        stamp = portraits.portrait_stamp(path) or 'bg'
+        self.send_response(200)
+        self.send_header('Content-Type', mime)
+        self.send_header('Content-Length', str(len(body)))
+        self.send_header('Cache-Control', 'public, max-age=3600')
+        self.send_header('ETag', f'"{stamp}"')
+        self.end_headers()
+        if not head:
+            self.wfile.write(body)
 
     def _send_page(self):
         body = self.server.owner.page_bytes()
@@ -568,6 +638,7 @@ class PlayerScreenServer:
         self._pending = None
         self._held_during_batch = None
         self._seq = 0
+        self._map_bg_path = None
 
     def page_bytes(self):
         if self._page is None:
@@ -577,6 +648,17 @@ class PlayerScreenServer:
     def snapshot(self):
         with self._lock:
             return json.loads(json.dumps(self._state, ensure_ascii=False))
+
+    def set_map_background(self, path):
+        with self._lock:
+            self._map_bg_path = path if path and os.path.exists(path) else None
+
+    def map_background(self):
+        with self._lock:
+            path = self._map_bg_path
+        if not path or not os.path.exists(path) or os.path.getsize(path) <= 0:
+            return None
+        return path, portraits.mime_for_path(path)
 
     def viewer_count(self):
         with self._lock:

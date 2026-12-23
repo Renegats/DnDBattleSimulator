@@ -480,6 +480,11 @@ class MainWindow(QMainWindow):
         self._menu_action(self.menu_file, 'Сохранить настройки', self.save_settings)
         self._menu_action(self.menu_file, 'Загрузить настройки', self.load_settings)
         self.menu_file.addSeparator()
+        self._menu_action(self.menu_file, 'Сохранить карту рельефа…',
+                          self.save_terrain_map, 'act_save_terrain_map')
+        self._menu_action(self.menu_file, 'Загрузить карту рельефа…',
+                          self.load_terrain_map, 'act_load_terrain_map')
+        self.menu_file.addSeparator()
         self._menu_action(self.menu_file, 'Экспорт журнала', self.export_log)
         self._menu_action(self.menu_file, 'Экспорт карты PNG', self.export_map_png)
         self.menu_file.addSeparator()
@@ -594,6 +599,12 @@ class MainWindow(QMainWindow):
         self.menu_view.addAction(self.act_terrain)
         self.act_clear_terrain = self._menu_action(
             self.menu_view, 'Очистить рельеф', self.clear_terrain, 'act_clear_terrain')
+        templates = self.menu_view.addMenu('Шаблоны карт')
+        templates.setObjectName('map_templates_menu')
+        self._template_menu = templates
+        self._fill_template_menu()
+        self._menu_action(self.menu_view, 'Шаблоны карт…',
+                          self.choose_map_template, 'act_map_templates')
         self.menu_view.addSeparator()
         self.act_toolbar_labels = QAction('Показывать подписи тулбара', self)
         self.act_toolbar_labels.setObjectName('act_toolbar_labels')
@@ -1250,6 +1261,7 @@ class MainWindow(QMainWindow):
             self.selection = []
             self.round_no = 0
             self.battle_events = []
+            battle_round.reset_sides_initiative(self.sides, keep_locked=False)
             self.battle_map.formation_placement(self.sides)
             self.rebuild_battle_lists()
             self.refresh_alliances()
@@ -3415,6 +3427,24 @@ class MainWindow(QMainWindow):
         clear.setToolTip('Убрать весь рельеф с карты')
         clear.clicked.connect(self.clear_terrain)
         lay.addWidget(clear)
+        save_map = QPushButton('Сохранить карту')
+        save_map.setObjectName('save_terrain_map')
+        save_map.setCursor(Qt.CursorShape.PointingHandCursor)
+        save_map.setToolTip('Сохранить сетку и рельеф отдельно от сторон')
+        save_map.clicked.connect(self.save_terrain_map)
+        lay.addWidget(save_map)
+        load_map = QPushButton('Загрузить карту')
+        load_map.setObjectName('load_terrain_map')
+        load_map.setCursor(Qt.CursorShape.PointingHandCursor)
+        load_map.setToolTip('Наложить карту рельефа, не трогая стороны')
+        load_map.clicked.connect(self.load_terrain_map)
+        lay.addWidget(load_map)
+        templates_btn = QPushButton('Шаблоны')
+        templates_btn.setObjectName('map_templates')
+        templates_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        templates_btn.setToolTip('Готовые тактические карты')
+        templates_btn.clicked.connect(self.choose_map_template)
+        lay.addWidget(templates_btn)
         lay.addStretch()
         self.terrain_bar = bar
 
@@ -3477,6 +3507,115 @@ class MainWindow(QMainWindow):
         self.map_view.rebuild(self.battle_map, self.sides, self.selected)
         self._commit('очистка рельефа')
         self.status.showMessage('Рельеф очищен.')
+        self.notify_player_screen()
+
+    def _fill_template_menu(self):
+        menu = getattr(self, '_template_menu', None)
+        if menu is None:
+            return
+        menu.clear()
+        from terrain_maps import template_list
+        for item in template_list():
+            action = menu.addAction(item['name'])
+            action.setObjectName(f'template_{item["id"]}')
+            action.setToolTip(item['hint'])
+            action.triggered.connect(
+                lambda _checked=False, key=item['id']: self.apply_map_template(key))
+
+    def _maps_dir(self):
+        folder = os.path.join('battle_settings', 'maps')
+        os.makedirs(folder, exist_ok=True)
+        return folder
+
+    def save_terrain_map(self):
+        from terrain_maps import capture_map, save_map
+        self._ensure_map()
+        path, _ = QFileDialog.getSaveFileName(
+            self, 'Сохранить карту рельефа',
+            os.path.join(self._maps_dir(), 'terrain_map.json'),
+            'Карты рельефа (*.json);;Все файлы (*.*)')
+        if not path:
+            return None
+        payload = capture_map(
+            self.battle_map,
+            name=os.path.splitext(os.path.basename(path))[0],
+            background_path=self.map_view.background_path,
+            background_mode=self.map_view.opts.get('bg_mode'))
+        try:
+            save_map(path, payload)
+        except Exception as exc:
+            QMessageBox.critical(self, 'Карта рельефа', f'Не удалось сохранить карту: {exc}')
+            return None
+        self.status.showMessage(f'Карта рельефа сохранена: {path}')
+        return path
+
+    def load_terrain_map(self):
+        from terrain_maps import load_map
+        path, _ = QFileDialog.getOpenFileName(
+            self, 'Загрузить карту рельефа', self._maps_dir(),
+            'Карты рельефа (*.json);;Все файлы (*.*)')
+        if not path:
+            return None
+        try:
+            payload = load_map(path)
+        except Exception as exc:
+            QMessageBox.critical(self, 'Карта рельефа', f'Не удалось прочитать карту: {exc}')
+            return None
+        return self.apply_terrain_payload(payload, label=f'карта: {payload["name"]}')
+
+    def choose_map_template(self):
+        from terrain_maps import template_list
+        items = template_list()
+        labels = [f'{item["name"]} ({item["width"]}×{item["height"]})' for item in items]
+        choice, ok = QInputDialog.getItem(
+            self, 'Шаблоны карт', 'Готовая тактическая карта:', labels, 0, False)
+        if not ok or not choice:
+            return None
+        index = labels.index(choice)
+        return self.apply_map_template(items[index]['id'])
+
+    def apply_map_template(self, template_id):
+        from terrain_maps import template_map
+        try:
+            payload = template_map(template_id)
+        except KeyError as exc:
+            QMessageBox.warning(self, 'Шаблоны карт', str(exc))
+            return None
+        return self.apply_terrain_payload(payload, label=f'шаблон: {payload["name"]}')
+
+    def apply_terrain_payload(self, payload, *, label='карта рельефа'):
+        """Кладёт рельеф на текущий бой. Стороны и состав не заменяются."""
+        from terrain_maps import apply_map
+        if self._manual_loop is not None:
+            self.status.showMessage('Сначала закончите ручной ход.')
+            return None
+        self._ensure_map()
+        sides_before = [list(side) for side in self.sides]
+        names_before = list(self.side_names)
+        self.battle_map, data = apply_map(self.battle_map, self.sides, payload)
+        self.sides = sides_before
+        self.side_names = names_before
+        background = data.get('background') or {}
+        bg_path = background.get('path') if isinstance(background, dict) else None
+        if bg_path and os.path.exists(bg_path):
+            self.map_view.set_background(bg_path)
+            mode = background.get('mode')
+            if mode:
+                self.map_view.set_opt('bg_mode', mode)
+            self._sync_bg_info()
+        elif payload.get('background') is None and data.get('background') is None:
+            # Шаблон без фона текущую картинку не сбрасывает.
+            pass
+        self.selected = self.selected if self.selected in [
+            enemy for side in self.sides for enemy in side] else None
+        self.map_view.rebuild(self.battle_map, self.sides, self.selected)
+        self._refresh_roster(self.selected)
+        self._commit(label)
+        self.notify_player_screen(immediate=True)
+        self.status.showMessage(
+            f'Карта «{data["name"]}»: {data["width"]}×{data["height"]}, '
+            f'клеток рельефа {len(data["terrain"])}. Стороны сохранены.')
+        return data
 
     def _apply_background_path(self, path):
         if not self.map_view.set_background(path):

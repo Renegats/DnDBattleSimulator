@@ -48,6 +48,35 @@ def initiative_is_locked(enemy) -> bool:
     return getattr(enemy, 'initiative_score', None) is not None
 
 
+def has_initiative_roll(enemy) -> bool:
+    """У существа уже есть итог инициативы этого боя (ручной или брошенный)."""
+    return getattr(enemy, 'initiative_score', None) is not None
+
+
+def reset_initiative(enemies, *, keep_locked=True):
+    """Сбрасывает инициативу перед новым боем.
+
+    Зафиксированные ручные значения можно оставить: мастер задал их для сцены.
+    Незафиксированные броски прошлого боя снимаются, чтобы следующий бой
+    бросил инициативу заново один раз.
+    """
+    cleared = []
+    for enemy in enemies or ():
+        if keep_locked and initiative_is_locked(enemy):
+            continue
+        enemy.initiative_score = None
+        enemy.initiative_natural = None
+        enemy.initiative_tie = 0
+        enemy.initiative_locked = False
+        cleared.append(enemy)
+    return cleared
+
+
+def reset_sides_initiative(sides, *, keep_locked=True):
+    enemies = [enemy for side in (sides or ()) for enemy in (side or ())]
+    return reset_initiative(enemies, keep_locked=keep_locked)
+
+
 def roll_initiative_value(enemy, rng):
     """d20 + Ловкость + бонус. Пишет итог на существо и снимает фиксацию."""
     natural = int(rng.randint(1, 20))
@@ -91,13 +120,23 @@ def dex_score(enemy) -> int:
     return 10 + 2 * dex_modifier(enemy)
 
 
+def _kept_initiative_row(enemy):
+    total = int(enemy.initiative_score)
+    modifier = dex_modifier(enemy) + _initiative_bonus(enemy)
+    natural = getattr(enemy, 'initiative_natural', None)
+    natural = 0 if natural is None else int(natural)
+    tie = int(getattr(enemy, 'initiative_tie', 0) or 0)
+    return total, natural, modifier, tie
+
+
 def living_initiative(sides, rng=None):
     """Живые существа по убыванию инициативы.
 
     Бросок: d20 + мод Ловкости + дополнительный бонус (по умолчанию 0).
-    Зафиксированное ручное значение не бросается заново и не тратит rng.
-    Ничья: большее значение Ловкости, затем
-    повторный d20. rng, если передан, бросает за всех; иначе — rng существа
+    Уже брошенный или зафиксированный итог не бросается заново и не тратит rng:
+    в D&D 5e инициативу кидают один раз в начале боя. Существо без итога
+    (новичок в середине боя) получает бросок. Ничья: большее значение Ловкости,
+    затем повторный d20. rng, если передан, бросает за всех; иначе — rng существа
     (внедряемый _rng, иначе модульный random).
     """
     rows = []
@@ -105,12 +144,8 @@ def living_initiative(sides, rng=None):
         for enemy in side:
             if not getattr(enemy, 'alive', False):
                 continue
-            if initiative_is_locked(enemy):
-                total = int(enemy.initiative_score)
-                modifier = dex_modifier(enemy) + _initiative_bonus(enemy)
-                natural = getattr(enemy, 'initiative_natural', None)
-                natural = 0 if natural is None else int(natural)
-                tie = int(getattr(enemy, 'initiative_tie', 0) or 0)
+            if has_initiative_roll(enemy):
+                total, natural, modifier, tie = _kept_initiative_row(enemy)
             else:
                 source = rng
                 if source is None:
@@ -653,6 +688,8 @@ def run_round(sides, side_names, ignore_sides, battle_map, engine, auto_move=Tru
                 if real is not None:
                     e.pos = real
 
+    # Инициатива 5e: один бросок на бой. Повторный вызов living_initiative
+    # сохраняет уже выпавшие и ручные значения; новичок без итога бросает.
     order = living_initiative(sides, rng)
     if order:
         shown = ', '.join(f'{enemy.name} ({total})' for total, _dex, _tie, _idx, enemy in order)

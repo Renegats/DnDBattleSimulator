@@ -241,6 +241,70 @@ class BattleMap:
             if 0 <= x < self.width and 0 <= y < self.height:
                 self._terrain[(x, y)] = kind
 
+    def resize(self, width, height):
+        """Меняет размер сетки. Рельеф за новой границей снимается."""
+        self.width = max(1, int(width))
+        self.height = max(1, int(height))
+        dropped = False
+        for cell in list(self._terrain):
+            if not (0 <= cell[0] < self.width and 0 <= cell[1] < self.height):
+                self._terrain.pop(cell, None)
+                dropped = True
+        if dropped:
+            self._drop_sight_cache()
+        else:
+            self._drop_sight_cache()
+
+    def nearest_free(self, enemy, x, y, ignore_walls=False):
+        """Ближайшая клетка, куда встанет пятно. None, если места нет."""
+        def snap(value):
+            return round(float(value) * 2) / 2
+
+        x, y = snap(x), snap(y)
+        if self.cell_free(x, y, enemy=enemy, ignore_walls=ignore_walls):
+            return x, y
+        limit = max(self.width, self.height) * 2
+        for radius in range(1, limit + 1):
+            for dx in range(-radius, radius + 1):
+                for dy in range(-radius, radius + 1):
+                    if max(abs(dx), abs(dy)) != radius:
+                        continue
+                    nx, ny = snap(x + dx * 0.5), snap(y + dy * 0.5)
+                    if self.cell_free(nx, ny, enemy=enemy, ignore_walls=ignore_walls):
+                        return nx, ny
+        return None
+
+    def reseat_sides(self, sides):
+        """После смены размера или рельефа ставит токены обратно на карту.
+
+        Клетка зажимается в новые границы. Если место занято стеной или другим
+        существом, ищется ближайшая свободная клетка.
+        """
+        records = []
+        for side in sides or ():
+            for enemy in side or ():
+                pos = self.get_pos(enemy)
+                if pos is None:
+                    pos = getattr(enemy, 'pos', None)
+                if pos is None:
+                    continue
+                records.append((enemy, (float(pos[0]), float(pos[1]))))
+                self.unplace(enemy)
+        for enemy, pos in records:
+            span = float(self.cells_of(enemy) or 1)
+            max_x = max(0.0, self.width - span)
+            max_y = max(0.0, self.height - span)
+            x = min(max(0.0, pos[0]), max_x)
+            y = min(max(0.0, pos[1]), max_y)
+            spot = self.nearest_free(enemy, x, y)
+            if spot is None:
+                spot = self.nearest_free(enemy, x, y, ignore_walls=True)
+            if spot is None:
+                enemy.pos = None
+                continue
+            self.place(enemy, spot[0], spot[1])
+        return records
+
     def _cells_of_anchor(self, hx, hy, n):
         cells = set()
         for yy in range(hy, hy + n):

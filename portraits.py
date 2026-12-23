@@ -90,6 +90,8 @@ def _cache_path(url):
 
 def local_path(type_name):
     """Уже скачанный файл выбранной картинки или None (без сети)."""
+    if not type_name:
+        return None
     entry = _load_index().get(type_name) or {}
     urls = entry.get('urls') or []
     i = entry.get('index')
@@ -101,6 +103,99 @@ def local_path(type_name):
     if stored and os.path.exists(stored) and os.path.getsize(stored) > 0:
         return stored
     return None
+
+
+_NAME_TAIL = re.compile(
+    r'(?:[\s_]+(?:\d+|копия(?:\s+\d+)?|\(копия(?:\s+\d+)?\)))$', re.I)
+
+MIME_BY_EXT = {
+    '.jpg': 'image/jpeg',
+    '.jpeg': 'image/jpeg',
+    '.png': 'image/png',
+    '.webp': 'image/webp',
+    '.gif': 'image/gif',
+    '.bmp': 'image/bmp',
+}
+
+
+def mime_for_path(path):
+    ext = os.path.splitext(path or '')[1].lower()
+    return MIME_BY_EXT.get(ext, 'application/octet-stream')
+
+
+def portrait_stamp(path):
+    """Ключ кэша: путь, размер и время правки. Смена картинки меняет ключ."""
+    if not path or not os.path.exists(path):
+        return None
+    try:
+        stat = os.stat(path)
+    except OSError:
+        return None
+    raw = f'{os.path.abspath(path)}:{stat.st_size}:{int(stat.st_mtime)}'
+    return hashlib.sha1(raw.encode('utf-8')).hexdigest()[:20]
+
+
+def type_candidates(enemy):
+    """Имена типов, под которыми может лежать портрет существа."""
+    seen = []
+
+    def add(value):
+        text = str(value or '').strip()
+        if text and text not in seen:
+            seen.append(text)
+
+    add(getattr(enemy, 'army_type', None))
+    name = str(getattr(enemy, 'name', '') or '').strip()
+    add(name)
+    trimmed = name
+    for _ in range(3):
+        nxt = _NAME_TAIL.sub('', trimmed).strip()
+        if nxt == trimmed:
+            break
+        trimmed = nxt
+        add(trimmed)
+    add(getattr(enemy, 'type', None))
+    return seen
+
+
+def local_path_for_enemy(enemy):
+    """Локальный файл портрета существа без сети."""
+    if enemy is None:
+        return None
+    for key in type_candidates(enemy):
+        path = local_path(key)
+        if path:
+            return path
+    return None
+
+
+def portrait_key_for_enemy(enemy):
+    path = local_path_for_enemy(enemy)
+    return portrait_stamp(path) if path else None
+
+
+def catalog_portraits():
+    """Все уже скачанные портреты: ключ → (путь, mime)."""
+    found = {}
+    for type_name in _load_index():
+        path = local_path(type_name)
+        key = portrait_stamp(path) if path else None
+        if key and key not in found:
+            found[key] = (path, mime_for_path(path))
+    return found
+
+
+def resolve_portrait(key):
+    """Путь и MIME по ключу из снимка экрана игрока."""
+    if not key:
+        return None
+    hit = catalog_portraits().get(str(key))
+    if hit is None:
+        return None
+    path, mime = hit
+    if not os.path.exists(path) or os.path.getsize(path) <= 0:
+        return None
+    return path, mime
 
 
 def download(url):
