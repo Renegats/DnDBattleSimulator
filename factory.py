@@ -192,6 +192,7 @@ class EnemyFactory:
         enemy = EnemyFactory._finish(enemy, speed=t.get('speed', 30))
         enemy.multiattack = t.get('multiattack')
         EnemyFactory._apply_def(enemy, t)
+        enemy.army_type = enemy_type
         return enemy
 
 

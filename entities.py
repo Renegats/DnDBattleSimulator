@@ -192,6 +192,7 @@ class Enemy(Subject):
         self.lss_character_id = None
         self.token_color = None
         self.lss_freshness = None
+        self.army_type = None
         self._rng = rng if rng is not None else random
 
     def take_damage(self, damage: int):
@@ -328,6 +329,7 @@ class Enemy(Subject):
             'lss_character_id': getattr(self, 'lss_character_id', None) or None,
             'token_color': getattr(self, 'token_color', None) or None,
             'lss_freshness': getattr(self, 'lss_freshness', None) or None,
+            'army_type': getattr(self, 'army_type', None) or None,
         }
 
     @classmethod
@@ -390,6 +392,7 @@ class Enemy(Subject):
         enemy.lss_character_id = data.get('lss_character_id') or None
         enemy.token_color = data.get('token_color') or None
         enemy.lss_freshness = data.get('lss_freshness') or None
+        enemy.army_type = data.get('army_type') or None
 
         strategy_type = data.get('strategy_type', 'RandomStrategy')
         from battle_strategies import (AggressiveStrategy, DefensiveStrategy,

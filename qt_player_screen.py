@@ -303,6 +303,11 @@ class PlayerScreenController:
             state = serialize_player_state(self.win, privacy)
         except Exception:
             return
+        bg = None
+        map_view = getattr(self.win, 'map_view', None)
+        if map_view is not None:
+            bg = getattr(map_view, 'background_path', None)
+        server.set_map_background(bg)
         server.publish(state, debounce=False)
 
     def _sync_indicator(self):

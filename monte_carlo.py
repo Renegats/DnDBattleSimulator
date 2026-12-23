@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 
 from battle_history import capture_battle
 from battle_map_model import BattleMap
-from battle_round import run_round
+from battle_round import reset_sides_initiative, run_round
 from battle_strategies import (AggressiveStrategy, DefensiveStrategy,
                                RandomStrategy, SupportStrategy)
 from combat_core import normalize_crit_mode
@@ -389,6 +389,9 @@ def run_one(snapshot, *, seed, number=1, max_rounds=40, auto_move=True,
     winner_index = -1
     with bound(rng):
         sides, names, ignore, battle_map = spawn_scene(snapshot, rng)
+        # Каждый пакетный бой — новое столкновение: незафиксированную инициативу
+        # сбрасываем, ручные замки мастера оставляем.
+        reset_sides_initiative(sides, keep_locked=True)
         id_to_uid = {}
         roster = []
         for side_index, side in enumerate(sides):

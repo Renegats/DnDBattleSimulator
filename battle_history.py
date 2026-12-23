@@ -209,6 +209,7 @@ def _enemy_sig(enemy, pos):
         getattr(enemy, 'lss_character_id', None),
         getattr(enemy, 'token_color', None),
         getattr(enemy, 'lss_freshness', None),
+        getattr(enemy, 'army_type', None),
         id(enemy.legendary_actions), id(enemy.legendary_resistance),
         id(enemy.lair_actions), id(enemy.special_actions),
         id(enemy.bonus_actions), id(enemy.reactions),

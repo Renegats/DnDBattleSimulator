@@ -148,6 +148,8 @@
     let stickLog = true;
     let source = null;
     let retryTimer = null;
+    const portraits = {};
+    let mapBackground = { key: null, img: null, ok: false, fail: false };
 
     function setLive(mode) {
       liveDot.className = "dot" + (mode === "on" ? " on" : mode === "off" ? " off" : "");
@@ -191,6 +193,57 @@
       panX = cx - wx * scale;
       panY = cy - wy * scale;
       draw();
+    }
+
+    function cachedImage(store, key, url) {
+      if (!key) return null;
+      let rec = store[key];
+      if (!rec) {
+        rec = { img: new Image(), ok: false, fail: false };
+        rec.img.onload = function () { rec.ok = true; draw(); };
+        rec.img.onerror = function () { rec.fail = true; draw(); };
+        rec.img.src = url;
+        store[key] = rec;
+      }
+      return rec.ok ? rec.img : null;
+    }
+
+    function portraitImage(key) {
+      return cachedImage(portraits, key, "/api/portrait/" + encodeURIComponent(key));
+    }
+
+    function backgroundImage(key) {
+      if (!key) {
+        mapBackground = { key: null, img: null, ok: false, fail: false };
+        return null;
+      }
+      if (mapBackground.key !== key) {
+        mapBackground = { key: key, img: new Image(), ok: false, fail: false };
+        mapBackground.img.onload = function () { mapBackground.ok = true; draw(); };
+        mapBackground.img.onerror = function () { mapBackground.fail = true; draw(); };
+        mapBackground.img.src = "/api/map-background?v=" + encodeURIComponent(key);
+      }
+      return mapBackground.ok ? mapBackground.img : null;
+    }
+
+    function clipToken(x, y, box, span) {
+      ctx.beginPath();
+      if (span >= 2) {
+        const r = Math.max(4, box * 0.14);
+        roundRect(x, y, box, box, r);
+      } else {
+        ctx.arc(x + box / 2, y + box / 2, box / 2, 0, Math.PI * 2);
+      }
+    }
+
+    function drawCover(img, x, y, box) {
+      const iw = img.naturalWidth || img.width;
+      const ih = img.naturalHeight || img.height;
+      if (!iw || !ih) return;
+      const scaleFit = Math.max(box / iw, box / ih);
+      const dw = iw * scaleFit;
+      const dh = ih * scaleFit;
+      ctx.drawImage(img, x + (box - dw) / 2, y + (box - dh) / 2, dw, dh);
     }
 
     function initials(name) {
@@ -255,6 +308,10 @@
       const h = state.map.height * cell;
       ctx.fillStyle = "#313338";
       ctx.fillRect(0, 0, w, h);
+      const bg = backgroundImage(state.map && state.map.background);
+      if (bg) {
+        ctx.drawImage(bg, 0, 0, w, h);
+      }
       (state.map.terrain || []).forEach(function (t) { drawTerrain(cell, t); });
       ctx.strokeStyle = "#383b40";
       ctx.lineWidth = 1 / scale;
@@ -282,23 +339,42 @@
           ctx.fillStyle = "rgba(88,101,242,0.35)";
           ctx.fill();
         }
-        ctx.beginPath();
-        if (span >= 2) {
-          const r = Math.max(4, box * 0.14);
-          roundRect(x, y, box, box, r);
-        } else {
-          ctx.arc(x + box / 2, y + box / 2, box / 2, 0, Math.PI * 2);
-        }
+        const face = portraitImage(tok.portrait);
+        clipToken(x, y, box, span);
         ctx.fillStyle = tok.alive ? (tok.color || "#888") : "#555555";
         ctx.fill();
-        ctx.lineWidth = tok.active ? 3 : 1.5;
+        if (face) {
+          ctx.save();
+          clipToken(x, y, box, span);
+          ctx.clip();
+          drawCover(face, x, y, box);
+          if (!tok.alive) {
+            ctx.fillStyle = "rgba(20,22,26,0.45)";
+            ctx.fillRect(x, y, box, box);
+          }
+          ctx.restore();
+        } else {
+          ctx.fillStyle = "#fff";
+          ctx.font = "bold " + Math.max(9, box * 0.32) + "px sans-serif";
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.fillText(initials(tok.name), x + box / 2, y + box / 2 - 2);
+        }
+        clipToken(x, y, box, span);
+        ctx.lineWidth = tok.active ? 3.5 : 2.2;
+        ctx.strokeStyle = tok.alive ? (tok.color || "#888") : "#555555";
+        ctx.stroke();
+        clipToken(x, y, box, span);
+        ctx.lineWidth = tok.active ? 2 : 1.2;
         ctx.strokeStyle = tok.active ? "#ffffff" : "#111";
         ctx.stroke();
-        ctx.fillStyle = "#fff";
-        ctx.font = "bold " + Math.max(9, box * 0.32) + "px sans-serif";
-        ctx.textAlign = "center";
-        ctx.textBaseline = "middle";
-        ctx.fillText(initials(tok.name), x + box / 2, y + box / 2 - 2);
+        if (face) {
+          ctx.fillStyle = "rgba(0,0,0,0.55)";
+          ctx.font = "bold " + Math.max(8, box * 0.22) + "px sans-serif";
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.fillText(initials(tok.name), x + box / 2, y + box * 0.22);
+        }
         const barW = box;
         const barH = Math.max(4, box * 0.12);
         const barY = y + box - barH - 1;
