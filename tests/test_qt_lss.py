@@ -4,7 +4,9 @@ import unittest
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
-from PyQt6.QtWidgets import QApplication
+from unittest import mock
+
+from PyQt6.QtWidgets import QApplication, QMessageBox
 
 from qt_app import MainWindow
 
@@ -92,3 +94,19 @@ class TestQtLssShell(unittest.TestCase):
         self.assertEqual(len(placed), 1)
         self.assertEqual(placed[0].token_color, '#FF9800')
         self.assertEqual(placed[0].hp, 16)
+
+    def test_dialog_explains_automatic_code_and_accepts_already_connected(self):
+        dialog = self.win.show_lss_dialog()
+        self.assertIn('автоматически', dialog.code_hint.text())
+        self.assertIn('Вручную его вписывать не нужно', dialog.code_hint.text())
+        self.win.lss_sync.client.session = {
+            'access_token': 'token', 'room_id': 'room-1', 'room_code': 'ABCD'}
+        self.assertTrue(self.win.lss_sync.connected)
+        with mock.patch.object(QMessageBox, 'information') as info, \
+                mock.patch.object(QMessageBox, 'warning') as warning:
+            dialog.manual.setText('')
+            dialog.accept_manual()
+            info.assert_called()
+            self.assertIn('уже подключена', info.call_args[0][2])
+            warning.assert_not_called()
+        dialog.hide()

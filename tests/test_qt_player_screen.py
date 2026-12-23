@@ -106,3 +106,23 @@ class TestQtPlayerScreen(unittest.TestCase):
         self.assertIsNone(self.win.player_server)
         self.assertEqual(dialog.status.text(), 'Трансляция выключена')
         self.assertFalse(self.win._player_label.isVisible())
+
+    def test_auto_round_publishes_active_turn_when_broadcasting(self):
+        dialog = self.win.show_player_screen()
+        dialog.port.setValue(0)
+        dialog.start_broadcast()
+        server = self.win.player_server
+        self.assertTrue(server.running())
+        seen = []
+        original = self.win._on_auto_turn
+
+        def spy(attacker):
+            original(attacker)
+            seen.append(server.snapshot().get('active_id'))
+
+        self.win._on_auto_turn = spy
+        self.win.run_round()
+        self.assertTrue(seen)
+        self.assertTrue(all(seen))
+        self.assertIsNone(self.win._player_actor)
+        dialog.stop_broadcast()

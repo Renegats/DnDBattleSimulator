@@ -208,7 +208,8 @@ class TestCallbackPage(unittest.TestCase):
         html = CALLBACK.read_text(encoding='utf-8')
         for needle in ('code', 'state', 'error', 'error_description',
                        '127.0.0.1', '1024', '65535', 'Скопировать',
-                       '60 секунд', 'URLSearchParams'):
+                       '60 секунд', 'URLSearchParams',
+                       'автоматически', 'Вручную его вписывать не нужно'):
             self.assertIn(needle, html)
         self.assertIn('lang="ru"', html)
 
