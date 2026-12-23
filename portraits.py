@@ -4,6 +4,7 @@
 из QThread (qt_app._portrait_async). Индекс — battle_settings/portraits.json,
 файлы — battle_cache/portraits/. Повторный запуск берёт картинку с диска.
 """
+import base64
 import hashlib
 import json
 import os
@@ -92,10 +93,14 @@ def local_path(type_name):
     entry = _load_index().get(type_name) or {}
     urls = entry.get('urls') or []
     i = entry.get('index')
-    if not urls or i is None or not (0 <= i < len(urls)):
-        return None
-    p = _cache_path(urls[i])
-    return p if os.path.exists(p) and os.path.getsize(p) > 0 else None
+    if urls and i is not None and 0 <= int(i) < len(urls):
+        p = _cache_path(urls[int(i)])
+        if os.path.exists(p) and os.path.getsize(p) > 0:
+            return p
+    stored = entry.get('file')
+    if stored and os.path.exists(stored) and os.path.getsize(stored) > 0:
+        return stored
+    return None
 
 
 def download(url):
@@ -149,4 +154,108 @@ def set_framing(type_name, framing):
     entry = idx.get(type_name) or {}
     entry['framing'] = dict(framing)
     idx[type_name] = entry
+    _save_index(idx)
+
+
+def _mime_for(path, data):
+    lower = (path or '').lower()
+    if data.startswith(b'\x89PNG') or lower.endswith('.png'):
+        return 'image/png'
+    if data.startswith(b'GIF8') or lower.endswith('.gif'):
+        return 'image/gif'
+    if data.startswith(b'RIFF') or lower.endswith('.webp'):
+        return 'image/webp'
+    return 'image/jpeg'
+
+
+def _ext_for(mime, path=''):
+    mime = (mime or '').lower()
+    if 'png' in mime or str(path).lower().endswith('.png'):
+        return 'png'
+    if 'gif' in mime or str(path).lower().endswith('.gif'):
+        return 'gif'
+    if 'webp' in mime or str(path).lower().endswith('.webp'):
+        return 'webp'
+    return 'jpg'
+
+
+def export_bundle(type_names):
+    """Портреты для файла боя: галерея и сами картинки, чтобы файл можно было перенести."""
+    bundle = {}
+    idx = _load_index()
+    seen = []
+    for name in type_names or []:
+        if not name or name in seen:
+            continue
+        seen.append(name)
+        entry = idx.get(name) or {}
+        item = {
+            'urls': list(entry.get('urls') or []),
+            'index': entry.get('index'),
+            'framing': dict(entry.get('framing') or {}),
+        }
+        path = local_path(name)
+        if path:
+            try:
+                with open(path, 'rb') as handle:
+                    raw = handle.read()
+            except OSError:
+                raw = b''
+            if raw and any(raw.startswith(magic) for magic in MAGIC):
+                item['mime'] = _mime_for(path, raw)
+                item['ext'] = _ext_for(item['mime'], path)
+                item['data'] = base64.b64encode(raw).decode('ascii')
+        if item['urls'] or item.get('data') or item['framing']:
+            bundle[name] = item
+    return bundle
+
+
+def import_bundle(bundle):
+    """Восстанавливает портреты из файла боя. Битые данные пропускает, не падает."""
+    if not isinstance(bundle, dict):
+        return
+    idx = _load_index()
+    for name, item in bundle.items():
+        if not name or not isinstance(item, dict):
+            continue
+        entry = dict(idx.get(name) or {})
+        urls = item.get('urls')
+        if isinstance(urls, list):
+            entry['urls'] = [u for u in urls if u]
+        if 'index' in item:
+            entry['index'] = item.get('index')
+        framing = item.get('framing')
+        if isinstance(framing, dict):
+            entry['framing'] = dict(framing)
+        raw = b''
+        data = item.get('data')
+        if data:
+            try:
+                raw = base64.b64decode(data, validate=False)
+            except Exception:
+                raw = b''
+        if raw and any(raw.startswith(magic) for magic in MAGIC):
+            ext = _ext_for(item.get('mime'), item.get('ext') or '')
+            urls_now = entry.get('urls') or []
+            index = entry.get('index')
+            try:
+                index = int(index) if index is not None else None
+            except (TypeError, ValueError):
+                index = None
+            if urls_now and index is not None and 0 <= index < len(urls_now):
+                path = _cache_path(urls_now[index])
+                entry.pop('file', None)
+            else:
+                digest = hashlib.sha1(('embedded:' + str(name)).encode('utf-8')).hexdigest()
+                path = os.path.join(CACHE_DIR, digest + '.' + ext)
+                entry['file'] = path
+            try:
+                os.makedirs(CACHE_DIR, exist_ok=True)
+                with open(path, 'wb') as handle:
+                    handle.write(raw)
+                if not (urls_now and index is not None and 0 <= index < len(urls_now)):
+                    entry['file'] = path
+            except OSError:
+                pass
+        idx[name] = entry
     _save_index(idx)

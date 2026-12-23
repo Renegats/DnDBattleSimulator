@@ -55,7 +55,7 @@ class LssDialog(QDialog):
 
         self.manual = QLineEdit()
         self.manual.setObjectName('lss_manual_code')
-        self.manual.setPlaceholderText('Вставьте URL возврата или код, если браузер не открыл localhost')
+        self.manual.setPlaceholderText('Только если код не пришёл сам: URL возврата или код')
         manual_row = QHBoxLayout()
         manual_row.addWidget(self.manual, 1)
         self.manual_btn = QPushButton('Принять код')
@@ -63,6 +63,14 @@ class LssDialog(QDialog):
         self.manual_btn.clicked.connect(self.accept_manual)
         manual_row.addWidget(self.manual_btn)
         form.addRow('Код / URL:', manual_row)
+        self.code_hint = QLabel(
+            'После «Подключить комнату LSS» код передаётся в симулятор автоматически. '
+            'Вручную его вписывать не нужно. Поле выше — запасной путь, если браузер '
+            'не смог вернуть код сам.')
+        self.code_hint.setObjectName('lss_code_hint')
+        self.code_hint.setWordWrap(True)
+        self.code_hint.setProperty('role', 'muted')
+        form.addRow(self.code_hint)
 
         self.status = QLabel('Не подключено')
         self.status.setObjectName('lss_status')
@@ -232,7 +240,8 @@ class LssDialog(QDialog):
             QMessageBox.warning(self, 'Long Story Short', f'Не удалось начать вход: {exc}')
             return
         self.status.setText(
-            f'Откройте браузер и подтвердите доступ. Локальный порт: {port}. '
+            f'Откройте браузер и подтвердите доступ. Код передастся сам, '
+            f'вписывать его не нужно. Локальный порт: {port}. '
             'Если вкладка не вернётся сама, вставьте код ниже.')
         webbrowser.open(url)
         threading.Thread(target=self._wait_browser, daemon=True, name='lss-oauth-wait').start()
@@ -245,8 +254,21 @@ class LssDialog(QDialog):
         if payload:
             self.sync.emit('oauth', payload)
 
+    def _oauth_pending(self):
+        if self.flow is not None and (self.flow.verifier or self.flow.state):
+            return True
+        session = self.sync.client.session or {}
+        return bool(session.get('pending_verifier'))
+
+    def _already_connected_message(self):
+        self.status.setText('Комната уже подключена.')
+        QMessageBox.information(self, 'Long Story Short', 'Комната уже подключена.')
+
     def accept_manual(self):
         text = self.manual.text().strip()
+        if self.sync.connected and not self._oauth_pending():
+            self._already_connected_message()
+            return
         if not text:
             QMessageBox.information(self, 'Long Story Short', 'Вставьте код или URL возврата.')
             return
@@ -263,12 +285,18 @@ class LssDialog(QDialog):
 
     def complete_oauth(self, payload):
         try:
+            if self.sync.connected and not self._oauth_pending():
+                self._already_connected_message()
+                return
             if self.flow is None:
                 raise LssError('Сначала нажмите «Подключить комнату LSS»')
             self.flow.finish_with_payload(payload)
             self.flow.close()
             self.flow = None
         except LssError as exc:
+            if self.sync.connected and 'PKCE verifier' in str(exc):
+                self._already_connected_message()
+                return
             self.status.setText(str(exc))
             QMessageBox.warning(self, 'Long Story Short', str(exc))
             return

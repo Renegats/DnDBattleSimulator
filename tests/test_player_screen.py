@@ -6,10 +6,13 @@ import time
 import unittest
 from http.client import HTTPConnection
 from types import SimpleNamespace
+from unittest import mock
 
 from battle_map_model import BattleMap
+from battle_round import run_round
 from combat_log import CombatEvent
 from conditions import apply_condition
+from decision_engine import DecisionEngine
 from entities import Attack, Enemy
 from monte_carlo import run_batch, snapshot_from_sides
 from player_screen import (HP_DOWN, HP_UNHARMED, HP_WOUNDED, PlayerScreenServer,
@@ -118,6 +121,36 @@ class TestPlayerPrivacy(unittest.TestCase):
         self.assertNotIn('137/241', blob)
         self.assertEqual(state['active_id'], ally['id'])
         self.assertTrue(foe.conditions)
+
+    def test_auto_round_actor_highlights_without_manual_mode(self):
+        source, hero, foe = _scene()
+        source._manual_actor = None
+        source._player_actor = foe
+        state = serialize_player_state(source, default_privacy())
+        enemy = next(tok for tok in state['tokens'] if tok['name'] == 'Орк')
+        ally = next(tok for tok in state['tokens'] if tok['name'] == 'Мира')
+        self.assertEqual(state['active_id'], enemy['id'])
+        self.assertTrue(enemy['active'])
+        self.assertFalse(ally['active'])
+        source._player_actor = None
+        idle = serialize_player_state(source, default_privacy())
+        self.assertIsNone(idle['active_id'])
+
+    def test_run_round_reports_each_turn_and_monte_carlo_skips_callback(self):
+        source, hero, foe = _scene()
+        seen = []
+        run_round([[hero], [foe]], ['Герои', 'Враги'], {}, source.battle_map,
+                  DecisionEngine(), round_no=1, on_turn=seen.append)
+        self.assertGreaterEqual(len(seen), 1)
+        self.assertTrue(all(actor in (hero, foe) for actor in seen))
+
+        snapshot = snapshot_from_sides([[hero], [foe]], ['Герои', 'Враги'], source.battle_map)
+        import monte_carlo
+        with mock.patch.object(monte_carlo, 'run_round', wraps=monte_carlo.run_round) as wrapped:
+            run_batch(snapshot, battles=1, seed=1, max_rounds=2, workers=1)
+        self.assertTrue(wrapped.called)
+        for call in wrapped.call_args_list:
+            self.assertIsNone(call.kwargs.get('on_turn'))
 
     def test_privacy_flags_toggle_payload(self):
         source, _hero_e, _foe = _scene()

@@ -293,6 +293,8 @@ def serialize_player_state(source, privacy=None):
         privacy['ally_side'] = 0
 
     active = getattr(source, '_manual_actor', None)
+    if active is None:
+        active = getattr(source, '_player_actor', None)
     active_uid = ensure_uid(active) if active is not None else None
 
     tokens = []

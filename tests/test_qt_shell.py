@@ -4,7 +4,7 @@ import unittest
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
-from PyQt6.QtCore import QSettings
+from PyQt6.QtCore import QSettings, Qt
 from PyQt6.QtWidgets import QApplication, QDockWidget, QToolBar, QToolButton
 
 from qt_app import SETTINGS_APP, SETTINGS_ORG, MainWindow
@@ -59,7 +59,8 @@ class TestQtShell(unittest.TestCase):
                       'Экспорт журнала', 'Экспорт карты PNG'):
             self.assertIn(title, file_menu)
         view = _texts(self._menu('Вид'))
-        for title in ('Стороны…', 'Панель боя', 'Участники', 'Журнал', 'Бестиарий'):
+        for title in ('Стороны…', 'Панель боя', 'Участники', 'Журнал', 'Бестиарий',
+                      'Показывать подписи тулбара'):
             self.assertIn(title, view)
         self.assertNotIn('Настройка армий', view)
         self.assertNotIn('Карта боя', view)
@@ -88,6 +89,11 @@ class TestQtShell(unittest.TestCase):
             self.assertEqual(button.objectName(), name)
             self.assertTrue(button.toolTip(), name)
             self.assertFalse(button.icon().isNull(), name)
+        self.assertTrue(self.win._toolbar_labels)
+        self.assertEqual(self.win.armies_btn.text(), 'Стороны')
+        self.assertEqual(
+            self.win.armies_btn.toolButtonStyle(),
+            Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
         self.assertTrue(self.win.auto_btn.isEnabled())
         self.assertFalse(self.win.pause_btn.isEnabled())
         self.assertEqual(self.win.batch_btn.text(), 'Пакетная симуляция…')
@@ -117,5 +123,28 @@ class TestQtShell(unittest.TestCase):
             again.reset_layout()
             self._app.processEvents()
             self.assertTrue(again.side_dock.isVisible())
+        finally:
+            again.close()
+
+    def test_toolbar_labels_toggle_and_persist(self):
+        self.assertTrue(self.win.act_toolbar_labels.isChecked())
+        self.assertTrue(self.win.armies_btn.toolTip())
+        self.win.act_toolbar_labels.setChecked(False)
+        self.assertFalse(self.win._toolbar_labels)
+        self.assertEqual(
+            self.win.armies_btn.toolButtonStyle(),
+            Qt.ToolButtonStyle.ToolButtonIconOnly)
+        self.assertEqual(self.win.armies_btn.size().width(), 36)
+        self.win.close()
+        again = MainWindow()
+        try:
+            self.assertFalse(again._toolbar_labels)
+            self.assertFalse(again.act_toolbar_labels.isChecked())
+            self.assertEqual(
+                again.round_btn.toolButtonStyle(),
+                Qt.ToolButtonStyle.ToolButtonIconOnly)
+            again.act_toolbar_labels.setChecked(True)
+            self.assertTrue(again._toolbar_labels)
+            self.assertEqual(again.round_btn.text(), 'Раунд')
         finally:
             again.close()

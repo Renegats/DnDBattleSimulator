@@ -115,6 +115,9 @@ class MainWindow(QMainWindow):
         self.cols = 3
         self._icon_buttons = []
         self._tool_icons = []
+        self._toolbar_labels = True
+        self._toolbar_label_map = []
+        self._player_actor = None
         self.history = BattleHistory()
         self._manual_loop = None
         self._manual_subjects = set()
@@ -234,7 +237,7 @@ class MainWindow(QMainWindow):
         if idx == 2 and hasattr(self, 'settings_dialog'):
             self._show_settings('alliances')
 
-    def _tool_button(self, kind, tip, slot, name, checkable=False):
+    def _tool_button(self, kind, tip, slot, name, checkable=False, label=None):
         button = QToolButton()
         button.setObjectName(name)
         button.setAutoRaise(True)
@@ -247,6 +250,9 @@ class MainWindow(QMainWindow):
         button.setCursor(Qt.CursorShape.PointingHandCursor)
         button.clicked.connect(slot)
         self._tool_icons.append((button, kind))
+        if label:
+            button.setText(label)
+            self._toolbar_label_map.append((button, label))
         return button
 
     def _apply_tool_icons(self):
@@ -277,31 +283,49 @@ class MainWindow(QMainWindow):
 
         self.armies_btn = self._tool_button(
             'armies', 'Стороны — шаблоны отрядов', self._on_armies_button,
-            'armies_button', checkable=True)
+            'armies_button', checkable=True, label='Стороны')
         self.create_btn = self._tool_button(
-            'create', 'Создать армии', self.create_armies, 'create_button')
+            'create', 'Создать армии', self.create_armies, 'create_button',
+            label='Создать')
         self.round_btn = self._tool_button(
-            'next', 'Следующий раунд', self.run_round, 'round_button')
+            'next', 'Следующий раунд', self.run_round, 'round_button',
+            label='Раунд')
         self.auto_btn = self._tool_button(
             'play', 'Автобой — раунды идут, пока не пауза или конец боя',
-            self.start_auto, 'auto_button')
+            self.start_auto, 'auto_button', label='Автобой')
         self.pause_btn = self._tool_button(
-            'pause', 'Пауза автобоя', self.pause_auto, 'pause_button')
+            'pause', 'Пауза автобоя', self.pause_auto, 'pause_button',
+            label='Пауза')
         self.settings_btn = self._tool_button(
-            'settings', 'Настройки боя', self._show_settings, 'settings_button')
+            'settings', 'Настройки боя', self._show_settings, 'settings_button',
+            label='Настройки')
         self.terrain_btn = self._tool_button(
             'terrain', 'Рельеф — кисть клеток, протяните по карте',
-            self._on_terrain_button, 'terrain_button', checkable=True)
+            self._on_terrain_button, 'terrain_button', checkable=True,
+            label='Рельеф')
         self.free_btn = self._tool_button(
             'free',
             'Свободное перемещение — тащить токены без ограничения скоростью (Ctrl+M)',
-            self._on_free_button, 'free_move_button', checkable=True)
+            self._on_free_button, 'free_move_button', checkable=True,
+            label='Ходьба')
         self.theme_btn = IconButton('moon' if self.theme.current == 'dark' else 'sun',
                                     self.theme.palette(), size=36)
+        self.theme_btn.setObjectName('theme_button')
         self.theme_btn.setToolTip('Переключить тему')
         self.theme_btn.setStatusTip('Переключить тему')
         self.theme_btn.clicked.connect(self.toggle_theme)
         self._icon_buttons.append(self.theme_btn)
+        self.theme_wrap = QWidget()
+        self.theme_wrap.setObjectName('theme_button_wrap')
+        theme_lay = QVBoxLayout(self.theme_wrap)
+        theme_lay.setContentsMargins(0, 0, 0, 0)
+        theme_lay.setSpacing(1)
+        theme_lay.addWidget(self.theme_btn, 0, Qt.AlignmentFlag.AlignHCenter)
+        self.theme_caption = QLabel('Тема')
+        self.theme_caption.setObjectName('theme_caption')
+        self.theme_caption.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+        self.theme_caption.setProperty('role', 'muted')
+        theme_lay.addWidget(self.theme_caption)
 
         for button in (self.armies_btn,):
             bar.addWidget(button)
@@ -318,8 +342,56 @@ class MainWindow(QMainWindow):
         spacer = QWidget()
         spacer.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Expanding)
         bar.addWidget(spacer)
-        bar.addWidget(self.theme_btn)
+        bar.addWidget(self.theme_wrap)
         self._apply_tool_icons()
+        self._apply_toolbar_labels()
+
+    def _settings_flag(self, key, default=True):
+        raw = self._settings().value(key, default)
+        if isinstance(raw, bool):
+            return raw
+        if raw is None:
+            return bool(default)
+        text = str(raw).strip().lower()
+        if text in ('0', 'false', 'no', 'off'):
+            return False
+        if text in ('1', 'true', 'yes', 'on'):
+            return True
+        return bool(default)
+
+    def _apply_toolbar_labels(self, show=None):
+        if show is None:
+            show = bool(self._toolbar_labels)
+        self._toolbar_labels = bool(show)
+        style = (Qt.ToolButtonStyle.ToolButtonTextUnderIcon if show
+                 else Qt.ToolButtonStyle.ToolButtonIconOnly)
+        bar = getattr(self, 'battle_toolbar', None)
+        if bar is not None:
+            bar.setToolButtonStyle(style)
+        for button, label in self._toolbar_label_map:
+            button.setText(label)
+            button.setToolButtonStyle(style)
+            if show:
+                button.setFixedSize(76, 54)
+                button.setIconSize(QSize(20, 20))
+            else:
+                button.setFixedSize(36, 36)
+                button.setIconSize(QSize(20, 20))
+        caption = getattr(self, 'theme_caption', None)
+        wrap = getattr(self, 'theme_wrap', None)
+        if caption is not None:
+            caption.setVisible(bool(show))
+        if wrap is not None:
+            wrap.setFixedSize(76 if show else 36, 54 if show else 36)
+        action = getattr(self, 'act_toolbar_labels', None)
+        if action is not None and action.isChecked() != bool(show):
+            action.blockSignals(True)
+            action.setChecked(bool(show))
+            action.blockSignals(False)
+
+    def set_toolbar_labels(self, checked):
+        self._apply_toolbar_labels(bool(checked))
+        self._settings().setValue('toolbarLabels', bool(checked))
 
     def _on_armies_button(self, checked):
         if checked:
@@ -341,6 +413,7 @@ class MainWindow(QMainWindow):
         if hasattr(self, 'side_tabs'):
             settings.setValue('dockTab', self.side_tabs.currentIndex())
         settings.setValue('page', self._nav_index)
+        settings.setValue('toolbarLabels', bool(self._toolbar_labels))
         if getattr(self, 'settings_dialog', None) is not None:
             settings.setValue('settingsGeometry', self.settings_dialog.saveGeometry())
         if getattr(self, 'sides_dialog', None) is not None:
@@ -371,6 +444,7 @@ class MainWindow(QMainWindow):
             page = int(page)
         except (TypeError, ValueError):
             page = 0
+        self._apply_toolbar_labels(self._settings_flag('toolbarLabels', True))
         return page if page in (0, 1, 2, 3) else 0
 
     def closeEvent(self, event):
@@ -521,6 +595,14 @@ class MainWindow(QMainWindow):
         self.act_clear_terrain = self._menu_action(
             self.menu_view, 'Очистить рельеф', self.clear_terrain, 'act_clear_terrain')
         self.menu_view.addSeparator()
+        self.act_toolbar_labels = QAction('Показывать подписи тулбара', self)
+        self.act_toolbar_labels.setObjectName('act_toolbar_labels')
+        self.act_toolbar_labels.setCheckable(True)
+        self.act_toolbar_labels.setChecked(True)
+        self.act_toolbar_labels.setToolTip('Короткие подписи под иконками левого тулбара')
+        self.act_toolbar_labels.setStatusTip(self.act_toolbar_labels.toolTip())
+        self.act_toolbar_labels.toggled.connect(self.set_toolbar_labels)
+        self.menu_view.addAction(self.act_toolbar_labels)
         self._menu_action(self.menu_view, 'Переключить тему', self.toggle_theme)
         self._menu_action(self.menu_view, 'Сбросить расположение панелей', self.reset_layout)
 
@@ -643,6 +725,9 @@ class MainWindow(QMainWindow):
             button.setCursor(Qt.CursorShape.PointingHandCursor)
             button.clicked.connect(action.trigger)
             self._tool_icons.append((button, kind))
+            label = 'Отмена' if kind == 'undo' else 'Повтор'
+            button.setText(label)
+            self._toolbar_label_map.append((button, label))
 
     def _sync_history_actions(self):
         undo = self.history.undo_label()
@@ -1031,7 +1116,10 @@ class MainWindow(QMainWindow):
         path = portraits.local_path(card['type'])
         total = len(portraits.urls_for(card['type']))
         if path:
-            pix = QPixmap(path)
+            try:
+                pix = QPixmap(path)
+            except Exception:
+                pix = QPixmap()
             if not pix.isNull():
                 card['frame'].set_portrait(pix)
                 idx = portraits.pick(card['type'], self._current_index(card['type']))
@@ -1071,9 +1159,13 @@ class MainWindow(QMainWindow):
             card['pic_info'].setText('галерея не найдена')
             card['frame'].set_portrait(None)
             return
-        pix = QPixmap(res['path'])
+        try:
+            pix = QPixmap(res['path'])
+        except Exception:
+            pix = QPixmap()
         if pix.isNull():
             card['pic_info'].setText('файл не читается')
+            card['frame'].set_portrait(None)
             return
         # качество: превью-мелочь не растягиваем — берём следующий кандидат
         if min(pix.width(), pix.height()) < 260 and res['total'] > 1 and tries < res['total'] - 1:
@@ -2110,12 +2202,14 @@ class MainWindow(QMainWindow):
                 self.sides, self.side_names, self.ignore_sides, self.battle_map,
                 self.engine, auto_move=self.auto_move.isChecked(),
                 crit_mode=self.crit_mode.currentData(), round_no=self.round_no + 1,
-                controller=self._manual_controller)
+                controller=self._manual_controller,
+                on_turn=self._on_auto_turn)
         finally:
             self.round_btn.setEnabled(True)
             if hasattr(self, 'act_round'):
                 self.act_round.setEnabled(True)
             self._manual_subjects = set()
+            self._player_actor = None
             self._close_manual_ui()
             self._round_busy = False
         outcome, text = result
@@ -2199,6 +2293,26 @@ class MainWindow(QMainWindow):
         if getattr(self.selected, 'alive', False):
             return {id(self.selected)}
         return set()
+
+    def _player_screen_live(self):
+        server = getattr(self, 'player_server', None)
+        return server is not None and server.running()
+
+    def _on_auto_turn(self, attacker):
+        """Подсветить текущий ход на экране игрока. Monte Carlo сюда не заходит."""
+        self._player_actor = attacker
+        if not self._player_screen_live():
+            return
+        try:
+            from player_screen import batch_running
+            if batch_running():
+                return
+        except Exception:
+            pass
+        self.notify_player_screen(immediate=True)
+        loop = QEventLoop()
+        QTimer.singleShot(160, loop.quit)
+        loop.exec()
 
     def _manual_controller(self, attacker, side_idx):
         del side_idx
@@ -4102,6 +4216,8 @@ class MainWindow(QMainWindow):
                 'map_opts': dict(self.map_view.opts),
                 'map_bg': self.map_view.background_path,
                 'battle': capture_battle(self),
+                'portraits': portraits.export_bundle(
+                    [c['type'] for c in self.cards if c.get('type')]),
             }
             with open(path, 'w', encoding='utf-8') as f:
                 json.dump(data, f, ensure_ascii=False, indent=2)
@@ -4121,6 +4237,7 @@ class MainWindow(QMainWindow):
                     data = json.load(f)
                 for name, td in (data.get('custom_types') or {}).items():
                     EnemyFactory.CUSTOM_TYPES[name] = td
+                portraits.import_bundle(data.get('portraits'))
                 self._discard_cards()
                 names = data.get('side_names') or []
                 counts = data.get('side_counts') or []

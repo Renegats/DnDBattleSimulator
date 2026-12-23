@@ -158,7 +158,7 @@
 
 Пункт «Бой → Комната Long Story Short…» открывает немодальное окно. Пока мастер сам не подключит комнату, симулятор работает как раньше.
 
-Авторизация — OAuth 2.0 Authorization Code + PKCE (`S256`) без `client_secret`. Callback для GitHub Pages лежит в `docs/lss/callback/`. Чтобы страница открывалась по адресу `https://renegats.github.io/DnDBattleSimulator/lss/callback/`, в репозитории: **Settings → Pages → Deploy from a branch → `main` / `/docs`**.
+Авторизация — OAuth 2.0 Authorization Code + PKCE (`S256`) без `client_secret`. После «Подключить комнату LSS» код передаётся в симулятор автоматически, вручную его вписывать не нужно. Поле «Код / URL» — запасной путь, если браузер не смог вернуть код сам. Callback для GitHub Pages лежит в `docs/lss/callback/`. Чтобы страница открывалась по адресу `https://renegats.github.io/DnDBattleSimulator/lss/callback/`, в репозитории: **Settings → Pages → Deploy from a branch → `main` / `/docs`**.
 
 Токены пишутся в пользовательскую конфигурацию (`~/.config/DnDBattleSimulator/lss_session.json` или `%APPDATA%\DnDBattleSimulator\`), не в git и не в файл боя. В сохранении боя допускается только `lss_character_id` у существа. Во время автобоя и пакетной симуляции команды в LSS не отправляются.
 

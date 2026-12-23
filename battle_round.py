@@ -507,12 +507,14 @@ def _replacing_special(attacker, effect, sides, ignore, battle_map, focus, round
 
 def run_round(sides, side_names, ignore_sides, battle_map, engine, auto_move=True,
               crit_mode='double_all', rng=None, round_no=None, *, quiet=False,
-              controller=None):
+              controller=None, on_turn=None):
     """Один раунд боя. outcome: 'continue' | 'over' | 'empty'.
 
     Результат распаковывается в (outcome, text). События — result.events.
     text равен render_log(events). quiet=True не собирает этот текст: пакетный
     прогон считает урон по событиям и не пишет журнал.
+    on_turn(attacker) вызывается в начале хода существа. Пакетный Monte Carlo
+    колбэк не передаёт.
     """
     if not sides or not any(any(e.alive for e in side) for side in sides):
         return RoundResult('empty', 'Армии не созданы или все мертвы!', [])
@@ -568,6 +570,11 @@ def run_round(sides, side_names, ignore_sides, battle_map, engine, auto_move=Tru
         refresh_legendary_pool(attacker, reset=True)  # пул возвращается в начале своего хода
         previous = attacker
         events.extend(_open_turn(attacker, sides, round_no))
+        if on_turn is not None:
+            try:
+                on_turn(attacker)
+            except Exception:
+                pass
         try:
             _act_turn(attacker, side_idx, sides, side_names, ignore_sides, battle_map,
                       engine, auto_move, crit_mode, round_no, events,

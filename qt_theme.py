@@ -80,7 +80,7 @@ QGroupBox::title { subcontrol-origin: margin; left: 14px; padding: 0 6px;
 QToolButton { background: transparent; border: none; color: $fg; padding: 2px; }
 QToolButton:hover { color: $accent; }
 QToolBar QToolButton { background: transparent; border: 1px solid transparent;
-                       border-radius: 8px; padding: 4px; margin: 1px; }
+                       border-radius: 8px; padding: 4px; margin: 1px; font-size: 8pt; }
 QToolBar QToolButton:hover { background: $hover; border-color: $accent; color: $fg; }
 QToolBar QToolButton:pressed, QToolBar QToolButton:checked {
     background: $accent; color: #ffffff; border-color: $accent; }
