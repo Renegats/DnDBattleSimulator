@@ -503,21 +503,24 @@ class BattleMap:
         return path[::-1][1:]
 
     def find_path(self, enemy, target, max_steps, reach_steps=1, reach_ft=None,
-                  allow=None):
+                  allow=None, shuffle=True):
         """Маршрут якорей без старта или None.
 
         Без рельефа — прежний BFS: каждый шаг 5 фт, диагональ не дороже.
         С рельефом — Дейкстра: стена не входит в путь, трудная клетка стоит
         10 фт, остановка там, откуда цель видна и достаётся.
+        shuffle=False даёт устойчивый обход: проверка досягаемости не тратит кости.
         """
         if reach_ft is None:
             reach_ft = max(0, int(reach_steps)) * 5
         if not self._terrain:
-            return self._find_path_open(enemy, target, max_steps, reach_ft, allow)
+            return self._find_path_open(
+                enemy, target, max_steps, reach_ft, allow, shuffle=shuffle)
         budget = max(0, int(max_steps)) * 5
-        return self._find_path_cost(enemy, target, budget, reach_ft, allow, shuffle=True)
+        return self._find_path_cost(
+            enemy, target, budget, reach_ft, allow, shuffle=shuffle)
 
-    def _find_path_open(self, enemy, target, max_steps, reach_ft, allow):
+    def _find_path_open(self, enemy, target, max_steps, reach_ft, allow, shuffle=True):
         start, goal = self._anchor_h(enemy), self._anchor_h(target)
         if start is None or goal is None:
             return None
@@ -528,7 +531,8 @@ class BattleMap:
             return []
         dirs = [(-1, -1), (0, -1), (1, -1), (-1, 0),
                 (1, 0), (-1, 1), (0, 1), (1, 1)]
-        _rng().shuffle(dirs)
+        if shuffle:
+            _rng().shuffle(dirs)
         parents = {start: None}
         frontier = [start]
         best, best_gap = start, self._gap_h(start, n, goal, tn)
@@ -643,6 +647,42 @@ class BattleMap:
         return self._anchor_sees(enemy, anchor, target) and self._within_reach(
             self._gap_h(anchor, self.span_of(enemy), self._anchor_h(target),
                         self.span_of(target)), reach_ft)
+
+    def can_close_to(self, enemy, target, max_ft, reach_ft, allow=None):
+        """Хватит ли оставшейся скорости встать так, чтобы цель доставалась.
+
+        Кости боя не тратит. Уже стоящая в досягаемости цель считается доступной.
+        Стены, чужие живые пятна, трудная местность и запрет allow учитываются.
+        """
+        if self.get_pos(enemy) is None or self.get_pos(target) is None:
+            return True
+        in_reach = self.distance_ft(enemy, target) <= float(reach_ft) + 1e-9
+        visible = (not self.has_terrain()
+                   or self.combat_cover(enemy, target) != COVER_TOTAL)
+        if in_reach and visible:
+            return True
+        already = int(getattr(enemy, 'moved_ft', 0) or 0)
+        left = max(0, int(max_ft) - already)
+        if left < 5 and self.span_of(enemy) > 1:
+            return False
+        steps = left // 5
+        if steps <= 0:
+            return False
+        path = self.find_path(
+            enemy, target, steps, reach_ft=reach_ft, allow=allow, shuffle=False)
+        if path is None:
+            return False
+        if not path:
+            return visible
+        end = path[-1]
+        anchor = (int(round(float(end[0]) * 2)), int(round(float(end[1]) * 2)))
+        if not self._within_reach(
+                self._gap_h(anchor, self.span_of(enemy), self._anchor_h(target),
+                            self.span_of(target)), reach_ft):
+            return False
+        if self.has_terrain() and not self._anchor_sees(enemy, anchor, target):
+            return False
+        return True
 
     def path_cost(self, enemy, path):
         n = self.span_of(enemy)
