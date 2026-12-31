@@ -875,10 +875,10 @@ class BattleMap:
                     else:
                         moved = max(abs(nx - before[0]), abs(ny - before[1])) * 5
                     enemy.moved_ft = min(max_ft, getattr(enemy, 'moved_ft', 0) + moved)
-            return
+            return list(path)
         anchor = self._anchor_h(enemy)
         if anchor is None:
-            return
+            return []
         n = self.span_of(enemy)
         step = 1 if n == 1 else 2
         free = []
@@ -902,6 +902,8 @@ class BattleMap:
             else:
                 spent = step * 2.5
             enemy.moved_ft = min(max_ft, getattr(enemy, 'moved_ft', 0) + spent)
+            return [(hx / 2, hy / 2)]
+        return []
 
     def try_shift_group(self, members, dx, dy, ignore_walls=False, require_path=False):
         """Сдвинуть живые пятна на (dx, dy) клеток, не ломая взаимное расположение.

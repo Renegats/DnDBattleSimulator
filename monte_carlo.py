@@ -28,6 +28,7 @@ from battle_strategies import (AggressiveStrategy, DefensiveStrategy,
                                RandomStrategy, SupportStrategy)
 from combat_core import normalize_crit_mode
 from decision_engine import DecisionEngine
+from decision_trace import TRACE_AGGREGATE, BattleTracer, merge_aggregates
 from entities import Enemy
 from factory import EnemyFactory
 from rng_channel import bound
@@ -87,6 +88,7 @@ class BattleRow:
     rounds: int
     outcome: str
     creatures: list
+    analysis: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -127,6 +129,7 @@ class BatchReport:
     round_histogram: list
     creatures: list
     battles: list
+    analysis: dict = field(default_factory=dict)
 
 
 def derive_seed(base_seed, index):
@@ -273,6 +276,8 @@ def aggregate(rows, roster, *, requested, seed, max_rounds, workers, cancelled,
         round_histogram=histogram,
         creatures=creatures,
         battles=ordered,
+        analysis=merge_aggregates(
+            [getattr(row, 'analysis', None) or {} for row in ordered]),
     )
 
 
@@ -401,6 +406,7 @@ def run_one(snapshot, *, seed, number=1, max_rounds=40, auto_move=True,
                 roster.append((side_index, side_name, enemy))
         engine = DecisionEngine()
         engine.explain = False
+        engine.tracer = BattleTracer(TRACE_AGGREGATE)
         while rounds < int(max_rounds):
             result = run_round(
                 sides, names, ignore, battle_map, engine,
@@ -446,7 +452,17 @@ def run_one(snapshot, *, seed, number=1, max_rounds=40, auto_move=True,
                 recharge_ready=_recharge_ready(enemy),
             ))
     winner = names[winner_index] if 0 <= winner_index < len(names) else ''
-    return BattleRow(int(number), int(seed), winner, winner_index, rounds, outcome, creatures)
+    analysis = {}
+    tracer = getattr(engine, 'tracer', None)
+    if tracer is not None:
+        tracer.finish_battle(winner=winner, outcome=outcome)
+        analysis = dict(tracer.aggregates)
+        analysis['winner'] = winner
+        analysis['outcome'] = outcome
+        analysis['side_names'] = list(names)
+    return BattleRow(
+        int(number), int(seed), winner, winner_index, rounds, outcome, creatures,
+        analysis=analysis)
 
 
 def _init_worker(snapshot, max_rounds, auto_move, crit_mode):

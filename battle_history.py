@@ -328,7 +328,18 @@ def capture_battle(source):
         'custom_types': _plain(dict(EnemyFactory.CUSTOM_TYPES)),
         'selected_uid': selected_uid,
         'selected_uids': selected_uids,
+        'decision_trace': _trace_dump(source),
     }
+
+
+def _trace_dump(source):
+    tracer = getattr(source, 'tracer', None)
+    if tracer is None:
+        engine = getattr(source, 'engine', None)
+        tracer = getattr(engine, 'tracer', None) if engine is not None else None
+    if tracer is None or not hasattr(tracer, 'dump'):
+        return None
+    return tracer.dump()
 
 
 def _write_enemy(enemy, data):
@@ -449,6 +460,16 @@ def apply_snapshot(snapshot, target):
     engine = getattr(target, 'engine', None)
     if engine is not None:
         engine._round_log = _plain(snapshot.get('engine_log') or [])
+
+    payload = snapshot.get('decision_trace')
+    tracer = getattr(target, 'tracer', None)
+    if tracer is None and engine is not None:
+        tracer = getattr(engine, 'tracer', None)
+    if tracer is not None and hasattr(tracer, 'load'):
+        if payload:
+            tracer.load(payload)
+        elif hasattr(tracer, 'reset'):
+            tracer.reset()
 
     selected = None
     selected_uid = snapshot.get('selected_uid')
