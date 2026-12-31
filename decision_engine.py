@@ -107,6 +107,7 @@ class DecisionEngine:
     def __init__(self):
         self._round_log: List[dict] = []
         self.explain = True
+        self.tracer = None
 
     def begin_round(self):
         self._round_log = []

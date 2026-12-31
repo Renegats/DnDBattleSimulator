@@ -317,6 +317,9 @@ class BatchDialog(QDialog):
     def _on_ok(self, report):
         self._running = False
         self._report = report
+        parent = self.parent()
+        if parent is not None:
+            parent.last_batch_report = report
         self.start_btn.setEnabled(True)
         self.cancel_btn.setEnabled(False)
         self.export_btn.setEnabled(report.battles_done > 0)

@@ -231,6 +231,21 @@ def _shot_blocked(battle_map, attacker, target):
     return battle_map.combat_cover(attacker, target) == 'total'
 
 
+def _tracer_of(engine):
+    tracer = getattr(engine, 'tracer', None)
+    if tracer is None or not getattr(tracer, 'active', False):
+        return None
+    return tracer
+
+
+def _note_move(engine, attacker, target, origin, dest, path, battle_map, reason=''):
+    tracer = _tracer_of(engine)
+    if tracer is None:
+        return
+    tracer.record_movement(
+        attacker, origin, dest, path, battle_map, target=target, reason=reason)
+
+
 def _move_event(attacker, target, origin, dest, round_no, reason=None):
     return CombatEvent(
         kind='move', round=round_no, actor=attacker.name,
@@ -294,44 +309,63 @@ def _pick_chase_target(attacker, attack, sides, ignore, battle_map, budget, allo
 
 
 def _ready_target_for_strike(attacker, target, attack, sides, ignore, battle_map,
-                             auto_move, budget, allow, round_no, events, reason):
+                             auto_move, budget, allow, round_no, events, reason,
+                             engine=None):
     """Цель для очередного удара: текущая, соседняя или после досближения."""
     from battle_strategies import is_healing_attack
+    tracer = _tracer_of(engine)
     if is_healing_attack(attack):
         return target
     if _strike_lands(battle_map, attacker, target, attack):
         return target
     alt = nearest_in_range(attacker, attack, ignore, sides, battle_map)
     if _strike_lands(battle_map, attacker, alt, attack):
+        if tracer is not None and tracer.full:
+            why = 'цель пала' if target is None or not getattr(target, 'alive', False) \
+                else 'текущая цель вне досягаемости'
+            tracer.record_no_strike(
+                f'{why}: ближайшая цель в радиусе — {getattr(alt, "name", "цель")}')
         return alt
     if (not auto_move or battle_map is None
             or battle_map.get_pos(attacker) is None):
+        if tracer is not None and tracer.full:
+            tracer.record_no_strike('цель вне досягаемости, автоперемещение выключено')
         return None
     remaining = int(budget) - int(getattr(attacker, 'moved_ft', 0) or 0)
     if remaining < 5:
+        if tracer is not None and tracer.full:
+            tracer.record_no_strike(
+                f'не хватает скорости: осталось {remaining} фт, нужно хотя бы 5')
         return None
     chase = _pick_chase_target(
         attacker, attack, sides, ignore, battle_map, budget, allow)
     if chase is None:
+        if tracer is not None and tracer.full:
+            tracer.record_no_strike(
+                'нет цели, до которой можно дойти оставшейся скоростью')
         return None
     origin = battle_map.get_pos(attacker)
     reach = int(getattr(attack, 'range_ft', 5) or 5)
-    battle_map.move_towards(attacker, chase, budget, reach_ft=reach, allow=allow)
+    path = battle_map.move_towards(attacker, chase, budget, reach_ft=reach, allow=allow)
     dest = battle_map.get_pos(attacker)
     if origin and dest and (origin[0], origin[1]) != (dest[0], dest[1]):
         events.append(_move_event(
             attacker, chase, origin, dest, round_no, reason=reason or None))
+        _note_move(engine, attacker, chase, origin, dest, path, battle_map,
+                   reason=reason or 'досближение между ударами мультиатаки')
     if _strike_lands(battle_map, attacker, chase, attack):
         return chase
     alt = nearest_in_range(attacker, attack, ignore, sides, battle_map)
     if _strike_lands(battle_map, attacker, alt, attack):
         return alt
+    if tracer is not None and tracer.full:
+        tracer.record_no_strike('после движения цель всё ещё вне досягаемости')
     return None
 
 
 def _execute_strike_sequence(attacker, target, strikes, sides, ignore_sides,
                              battle_map, auto_move, budget, allow, crit_mode,
-                             round_no, events, reason):
+                             round_no, events, reason, engine=None):
     """Удары хода. Между атаками мультиатаки тратит оставшуюся скорость.
 
     Первая атака бьёт уже выбранную цель: подход к ней сделан выше. Если цель
@@ -341,21 +375,44 @@ def _execute_strike_sequence(attacker, target, strikes, sides, ignore_sides,
     ignore = ignore_sides.get(getattr(attacker, 'side', None), set())
     current = target
     struck = False
+    tracer = _tracer_of(engine)
     for index, attack in enumerate(strikes):
         if not getattr(attacker, 'alive', False):
             break
+        moved_before = int(getattr(attacker, 'moved_ft', 0) or 0)
+        note = ''
         if index > 0:
+            previous = current
             current = _ready_target_for_strike(
                 attacker, current, attack, sides, ignore, battle_map,
-                auto_move, budget, allow, round_no, events, reason)
+                auto_move, budget, allow, round_no, events, reason, engine=engine)
             if current is None:
                 break
+            moved_now = int(getattr(attacker, 'moved_ft', 0) or 0) - moved_before
+            if previous is None or not getattr(previous, 'alive', True):
+                note = 'цель пала'
+                if moved_now:
+                    note = f'{note} → переместился на {moved_now} фт'
+                if current is not previous:
+                    note = f'{note} → новая цель {getattr(current, "name", "")}'
+            elif current is not previous:
+                note = f'перенацеливание на {getattr(current, "name", "")}'
+                if moved_now:
+                    note = f'переместился на {moved_now} фт → {note}'
         elif not _strike_lands(battle_map, attacker, current, attack):
+            if tracer is not None and tracer.full:
+                tracer.record_no_strike('первая цель вне досягаемости этой атаки')
             break
+        start = len(events)
         execute_strikes(
             attacker, current, [attack], sides, ignore_sides, battle_map,
             crit_mode=crit_mode, round_no=round_no, events=events)
         struck = True
+        if tracer is not None:
+            tracer.record_strike(
+                attacker, current, attack, index=index, note=note,
+                events=events[start:],
+                moved_ft=int(getattr(attacker, 'moved_ft', 0) or 0) - moved_before)
         if current is not None and not getattr(current, 'alive', True):
             current = None
     return struck
@@ -412,9 +469,12 @@ def _manual_note(attacker, text, round_no, target=None):
 
 
 def _act_manual(attacker, manual, side_idx, sides, ignore_sides, battle_map,
-                auto_move, crit_mode, round_no, events, effective_speed):
+                auto_move, crit_mode, round_no, events, effective_speed, engine=None):
     """Ход по выбору игрока: одна атака, область или пропуск."""
     ignore = ignore_sides.get(side_idx, set())
+    tracer = _tracer_of(engine)
+    if tracer is not None:
+        tracer.record_manual_action(attacker, manual, battle_map)
     if manual.kind == 'skip':
         events.append(_manual_note(
             attacker, f'🎛 {attacker.name} пропускает ход (ручное управление)', round_no))
@@ -459,12 +519,14 @@ def _act_manual(attacker, manual, side_idx, sides, ignore_sides, battle_map,
         if (dist > reach or blocked) and auto_move and budget - int(
                 getattr(attacker, 'moved_ft', 0) or 0) >= 5:
             origin = battle_map.get_pos(attacker)
-            battle_map.move_towards(attacker, target, budget, reach_ft=reach, allow=allow)
+            path = battle_map.move_towards(attacker, target, budget, reach_ft=reach, allow=allow)
             dest = battle_map.get_pos(attacker)
             if origin and dest and (origin[0], origin[1]) != (dest[0], dest[1]):
                 events.append(_move_event(
                     attacker, target, origin, dest, round_no,
                     reason='ручное управление'))
+                _note_move(engine, attacker, target, origin, dest, path, battle_map,
+                           reason='ручное управление')
             dist = battle_map.distance_ft(attacker, target)
             blocked = _shot_blocked(battle_map, attacker, target)
         if dist > reach:
@@ -487,8 +549,13 @@ def _act_manual(attacker, manual, side_idx, sides, ignore_sides, battle_map,
                 reason='ручное управление',
                 text=(f'{attacker.name} не видит {target.name}: полное укрытие')))
             return
+    start = len(events)
     execute_strikes(attacker, target, [attack], sides, ignore_sides, battle_map,
                     crit_mode=crit_mode, round_no=round_no, events=events)
+    if tracer is not None:
+        tracer.record_strike(
+            attacker, target, attack, index=0, note='ручная атака',
+            events=events[start:])
 
 
 def _act_turn(attacker, side_idx, sides, side_names, ignore_sides, battle_map,
@@ -501,7 +568,10 @@ def _act_turn(attacker, side_idx, sides, side_names, ignore_sides, battle_map,
     чтобы не тащить лишние замыкания.
     """
     del side_names
+    tracer = _tracer_of(engine)
     if is_incapacitated(attacker):
+        if tracer is not None:
+            tracer.mark_incapacitated()
         events.append(CombatEvent(
             kind='condition', result='skip', round=round_no, condition='incapacitated',
             actor=attacker.name, actor_id=id(attacker),
@@ -521,11 +591,14 @@ def _act_turn(attacker, side_idx, sides, side_names, ignore_sides, battle_map,
     manual = controller(attacker, side_idx) if controller is not None else None
     if manual is not None and getattr(manual, 'kind', None) not in (None, 'auto'):
         _act_manual(attacker, manual, side_idx, sides, ignore_sides, battle_map,
-                    auto_move, crit_mode, round_no, events, effective_speed)
+                    auto_move, crit_mode, round_no, events, effective_speed,
+                    engine=engine)
         return
 
     ignore = ignore_sides.get(side_idx, set())
     decision = engine.decide(attacker, sides, ignore, battle_map)
+    if tracer is not None:
+        tracer.record_decision(attacker, decision, sides, ignore, battle_map, engine)
     target = decision.target
     breath = replacing_effect(attacker)
     plan_breath = should_replace_attacks(
@@ -585,13 +658,15 @@ def _act_turn(attacker, side_idx, sides, side_names, ignore_sides, battle_map,
         elif (dist > move_reach or blocked) and auto_move and budget - int(
                 getattr(attacker, 'moved_ft', 0) or 0) >= 5:
             origin = battle_map.get_pos(attacker)
-            battle_map.move_towards(attacker, target, budget,
-                                    reach_ft=move_reach, allow=allow)
+            path = battle_map.move_towards(attacker, target, budget,
+                                           reach_ft=move_reach, allow=allow)
             dest = battle_map.get_pos(attacker)
             if origin and dest and (origin[0], origin[1]) != (dest[0], dest[1]):
                 events.append(_move_event(
                     attacker, target, origin, dest, round_no,
                     reason=decision.rationale or None))
+                _note_move(engine, attacker, target, origin, dest, path, battle_map,
+                           reason=decision.rationale or last_move_reason(decision))
             dist = battle_map.distance_ft(attacker, target)
             blocked = _shot_blocked(battle_map, attacker, target)
         if plan_breath:
@@ -642,8 +717,17 @@ def _act_turn(attacker, side_idx, sides, side_names, ignore_sides, battle_map,
     _execute_strike_sequence(
         attacker, target, strikes, sides, ignore_sides, battle_map,
         auto_move, budget, allow, crit_mode, round_no, events,
-        decision.rationale)
+        decision.rationale, engine=engine)
     _stamp_reason(events, before, decision.rationale)
+
+
+def last_move_reason(decision):
+    intent = getattr(decision, 'move_intent', None) or ''
+    if intent == 'hold':
+        return 'держит позицию'
+    if intent == 'approach':
+        return 'сближение с выбранной целью'
+    return intent
 
 
 def _replacing_special(attacker, effect, sides, ignore, battle_map, focus, round_no):
@@ -715,7 +799,10 @@ def run_round(sides, side_names, ignore_sides, battle_map, engine, auto_move=Tru
                     enemy, sides, ignore_sides, battle_map, round_no))
 
     previous = None
-    for _total, _dex, _tie, side_idx, attacker in order:
+    tracer = _tracer_of(engine)
+    turn_index = 0
+    order_count = len(order)
+    for order_pos, (_total, _dex, _tie, side_idx, attacker) in enumerate(order, start=1):
         if previous is not None:
             legendary_after_turn(
                 previous, sides, ignore_sides, battle_map, crit_mode,
@@ -725,7 +812,15 @@ def run_round(sides, side_names, ignore_sides, battle_map, engine, auto_move=Tru
             continue
         refresh_legendary_pool(attacker, reset=True)  # пул возвращается в начале своего хода
         previous = attacker
+        turn_index += 1
         events.extend(_open_turn(attacker, sides, round_no))
+        if tracer is not None:
+            tracer.begin_turn(
+                attacker, sides, battle_map, round_no=round_no,
+                turn_index=turn_index, initiative_pos=order_pos,
+                initiative_total=_total, side_names=side_names, events=events)
+            if tracer.full and tracer._current is not None:
+                tracer._current['initiative_count'] = order_count
         if on_turn is not None:
             try:
                 on_turn(attacker)
@@ -738,6 +833,8 @@ def run_round(sides, side_names, ignore_sides, battle_map, engine, auto_move=Tru
                       replacing_effect, should_replace_attacks, controller)
         finally:
             events.extend(_close_turn(attacker, sides, round_no))
+            if tracer is not None:
+                tracer.end_turn(attacker, events, battle_map)
     if previous is not None:
         legendary_after_turn(
             previous, sides, ignore_sides, battle_map, crit_mode,

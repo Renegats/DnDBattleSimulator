@@ -29,6 +29,7 @@ from battle_history import BattleHistory, apply_snapshot, capture_battle, ensure
 from combat_core import normalize_crit_mode
 from combat_log import dump_log, map_marks, render_log
 from decision_engine import DecisionEngine
+from decision_trace import TRACE_FULL, BattleTracer
 from factory import EnemyFactory
 from observer import Observer
 from qt_theme import QtTheme
@@ -97,6 +98,10 @@ class MainWindow(QMainWindow):
 
         self.theme = QtTheme(QApplication.instance())
         self.engine = DecisionEngine()
+        self.tracer = BattleTracer(TRACE_FULL)
+        self.engine.tracer = self.tracer
+        self.last_batch_report = None
+        self._analysis_window = None
         self.updater = Updater(self)
         self.sides, self.side_names, self.ignore_sides = [], [], {}
         self.alliance_settings = []
@@ -455,6 +460,9 @@ class MainWindow(QMainWindow):
             pass
         if self.lss_dialog is not None:
             self.lss_dialog.hide()
+        analysis = getattr(self, '_analysis_window', None)
+        if analysis is not None:
+            analysis.close()
         controller = getattr(self, 'player_screen', None)
         if controller is not None:
             controller.shutdown()
@@ -566,7 +574,7 @@ class MainWindow(QMainWindow):
         self.act_settings = self._menu_action(
             self.menu_battle, 'Настройки боя…', self._show_settings, 'act_settings')
 
-        self._menu_action(self.menu_sim, 'Анализ сражения', self.open_analysis)
+        self._menu_action(self.menu_sim, 'Разбор боя', self.open_analysis, 'act_battle_analysis')
 
         self._menu_action(self.menu_view, 'Стороны…', self.show_sides, 'act_view_sides')
         dock_action = self.side_dock.toggleViewAction()
@@ -882,6 +890,12 @@ class MainWindow(QMainWindow):
             if info.events_changed:
                 self.log_panel.load_events(self.battle_events)
             self.selected = info.selected
+            window = getattr(self, '_analysis_window', None)
+            if window is not None:
+                try:
+                    window.reload()
+                except RuntimeError:
+                    self._analysis_window = None
             self.selection = [enemy for enemy in (info.selection or []) if self._holds(enemy)]
             if self.selected is not None and self.selected not in self.selection:
                 self.selection.append(self.selected)
@@ -1261,6 +1275,7 @@ class MainWindow(QMainWindow):
             self.selection = []
             self.round_no = 0
             self.battle_events = []
+            self.tracer.reset()
             battle_round.reset_sides_initiative(self.sides, keep_locked=False)
             self.battle_map.formation_placement(self.sides)
             self.rebuild_battle_lists()
@@ -1348,7 +1363,7 @@ class MainWindow(QMainWindow):
         row2 = QHBoxLayout()
         row2.setSpacing(6)
         row2.addWidget(self._outline('Показать статус', self.show_status))
-        row2.addWidget(self._outline('Анализ сражения', self.open_analysis))
+        row2.addWidget(self._outline('Разбор боя', self.open_analysis, 'open_analysis'))
         lay.addLayout(row2)
         self.batch_btn = QPushButton('Пакетная симуляция…')
         self.batch_btn.setObjectName('batch_sim')
@@ -2249,7 +2264,16 @@ class MainWindow(QMainWindow):
             '  ·  линии атак на карте')
         self._commit(f'раунд {self.round_no}')
         self.notify_player_screen()
+        window = getattr(self, '_analysis_window', None)
+        if window is not None:
+            try:
+                window.reload()
+            except RuntimeError:
+                self._analysis_window = None
         if outcome == 'over':
+            self.tracer.finish_battle(
+                self.battle_events,
+                outcome=outcome)
             self.pause_auto()
 
     def _sync_manual_toggle(self, checked):
@@ -3040,6 +3064,8 @@ class MainWindow(QMainWindow):
         self.map_view.set_focus_areas(event.area_cells)
         who = event.actor or event.kind
         self.status.showMessage(f'Журнал: {who}' + (f' → {event.target}' if event.target else ''))
+        if event.round:
+            self.open_analysis(event=event)
 
     def _find_enemy(self, creature_id):
         if creature_id is None:
@@ -3056,68 +3082,22 @@ class MainWindow(QMainWindow):
             return 0.45
         return self.battle_map.cells_of(enemy) / 2
 
-    def open_analysis(self):
-        log = self.engine.get_round_log()
-        d = QDialog(self)
-        d.setWindowTitle('Анализ сражения — почему принято каждое решение')
-        d.resize(880, 700)
-        lay = QVBoxLayout(d)
-        if not log:
-            lab = QLabel('Раундов ещё не проводилось — проведите бой и откройте анализ.')
-            lab.setProperty('role', 'muted')
-            lay.addWidget(lab)
-            d.exec()
-            return
-        head = QLabel(f'Решений за последний раунд: {len(log)}   ·   ✦ = магическое оружие')
-        head.setProperty('role', 'title')
-        lay.addWidget(head)
-        sa = QScrollArea()
-        sa.setWidgetResizable(True)
-        host = QWidget()
-        hl = QVBoxLayout(host)
-        for s in log:
-            int_txt = 'не указан' if s['int_score'] is None else str(s['int_score'])
-            sec = Section(f"{s['unit']}  ·  INT={int_txt} → Tier {s['tier']} "
-                          f"({s['tier_name']})  ·  {s['archetype']}")
-            b = sec.body_lay
-            for label, val in (
-                    ('🎯 Цель', f"{s['target_name'] or '—'} · {s['target_reason']}"),
-                    ('⚔️ Атака', s['attack_reason'] if s['multiattack'] else
-                     f"{s['attack_name'] or 'мультиатака/делегат'} · {s['attack_reason']}"),
-                    ('👣 Движение', f"{s['move_intent']} · {s['move_reason']}")):
-                cap = QLabel(label)
-                cap.setProperty('role', 'accent')
-                txt = QLabel(val)
-                txt.setWordWrap(True)
-                b.addWidget(cap)
-                b.addWidget(txt)
-            if s['candidates']:
-                cap = QLabel('📋 Разбор оружия (B1 дальность / B2 защиты / B3 EV):')
-                cap.setProperty('role', 'accent')
-                b.addWidget(cap)
-                t = QTableWidget(len(s['candidates']), 6)
-                t.setHorizontalHeaderLabels(['Атака', 'Reach', 'Тип', 'Eff', 'EV', 'Вердикт'])
-                t.verticalHeader().setVisible(False)
-                t.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
-                t.horizontalHeader().setSectionResizeMode(5, QHeaderView.ResizeMode.Stretch)
-                t.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
-                for r, cd in enumerate(s['candidates']):
-                    verdict = ('✔ выбрана' if cd.get('chosen')
-                               else (cd['reject'] or 'проиграла по EV/reach'))
-                    for c, val in enumerate((cd['name'], cd['reach'], cd['dmg_type'],
-                                             cd['eff'], cd['ev'], verdict)):
-                        t.setItem(r, c, QTableWidgetItem(str(val)))
-                t.setFixedHeight(min(220, 30 * (len(s['candidates']) + 1) + 10))
-                b.addWidget(t)
-            hl.addWidget(sec)
-        hl.addStretch()
-        sa.setWidget(host)
-        lay.addWidget(sa, 1)
-        close = QPushButton('Закрыть')
-        close.setProperty('variant', 'outline')
-        close.clicked.connect(d.accept)
-        lay.addWidget(close, 0, Qt.AlignmentFlag.AlignRight)
-        d.exec()
+    def open_analysis(self, event=None):
+        from qt_battle_analysis import BattleAnalysisWindow
+        window = getattr(self, '_analysis_window', None)
+        if window is None:
+            window = BattleAnalysisWindow(self, self)
+            window.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, False)
+            self._analysis_window = window
+        window.reload()
+        if event is not None:
+            window.jump_to_event(event)
+        else:
+            if window.turn_count():
+                window.goto_turn(window.turn_count() - 1)
+            window.show()
+            window.raise_()
+            window.activateWindow()
 
     # ================= альянсы =================
     def _build_alliances(self):
